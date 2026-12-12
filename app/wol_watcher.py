@@ -140,8 +140,14 @@ class CriticalDeviceWatcher:
         hhmm = datetime.now().strftime("%Hh%M")
         results: list[dict[str, Any]] = []
 
+        quarantined_macs = {
+            (q.get("mac") or "").strip().lower()
+            for q in db.list_quarantined_devices(active_only=True)
+        }
         for dev in watched:
             mac = dev["mac"]
+            if (mac or "").strip().lower() in quarantined_macs:
+                continue
             ip = dev.get("ip") or ""
             label = dev.get("notes") or dev.get("hostname") or dev.get("vendor") or ip or mac
             ok = _probe_host_reachable(ip)

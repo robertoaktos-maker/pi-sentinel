@@ -364,6 +364,7 @@ async function refreshOverview() {
       return;
     }
     state.overview = ov;
+    refreshRemediationGuide(false);
     state.events = tl.events || [];
     if (sla) {
       if (slaHours === 168) state.wanSla7d = sla;
@@ -3142,3 +3143,165 @@ async function runHomeVulnAudit() {
   wrapAsync("rescanUsbNow", "analyzing", "Verificando unidades USB...", "Reescaneando discos e montagens no Raspberry Pi...", "Unidades USB verificadas!");
   wrapAsync("toggleLanTrust", "analyzing", "Atualizando confiança LAN...", "Gravando status do dispositivo no banco...", (r, mac, tv) => (Number(tv) === 1 ? "Dispositivo marcado como confiável!" : "Status de investigação atualizado!"), "success");
 })();
+
+
+/* ==================== GUIDED REMEDIATION CENTER (v3.2) ==================== */
+let _remLastFetchTs = 0;
+
+async function refreshRemediationGuide(force = false) {
+  const now = Date.now();
+  if (!force && now - _remLastFetchTs < 8000) return;
+  _remLastFetchTs = now;
+  const listEl = document.getElementById("rem-problems-list");
+  if (!listEl) return;
+  try {
+    const g = await api("/api/remediation");
+    renderRemediationGuide(g);
+  } catch (err) {
+    listEl.innerHTML = `<div class="rem-loading">Não foi possível carregar o guia: ${esc(err.message)}</div>`;
+  }
+}
+
+function renderRemediationGuide(g) {
+  const badge = document.getElementById("rem-count-badge");
+  const scoreBadge = document.getElementById("rem-score-badge");
+  const fill = document.getElementById("rem-progress-fill");
+  const lbl = document.getElementById("rem-progress-label");
+  const listEl = document.getElementById("rem-problems-list");
+  const tipsEl = document.getElementById("rem-tips-list");
+  const autoBtn = document.getElementById("btn-rem-autofix");
+  if (!g || !listEl) return;
+
+  const total = Number(g.total_problems || 0);
+  const pct = Number(g.readiness_percent ?? (total === 0 ? 100 : 50));
+  const score = Number(g.house_score ?? 100);
+  const autoCnt = Number(g.auto_fixable_count || 0);
+
+  if (badge) {
+    if (total === 0) {
+      badge.className = "badge badge-ok";
+      badge.textContent = "✅ 0 problemas!";
+    } else if (g.critical_count > 0) {
+      badge.className = "badge badge-danger";
+      badge.textContent = `${total} pendente(s) • ${g.critical_count} crítico(s)`;
+    } else {
+      badge.className = "badge badge-warn";
+      badge.textContent = `${total} pendente(s)`;
+    }
+  }
+  if (scoreBadge) {
+    scoreBadge.className = score >= 85 ? "badge badge-ok" : score >= 65 ? "badge badge-warn" : "badge badge-danger";
+    scoreBadge.textContent = `Score: ${score}/100`;
+  }
+  if (fill) fill.style.width = `${Math.max(4, Math.min(100, pct))}%`;
+  if (lbl) lbl.textContent = `${pct}%`;
+  if (autoBtn) {
+    autoBtn.style.display = autoCnt > 0 || total > 0 ? "" : "none";
+    autoBtn.textContent = autoCnt > 0 ? `🛠️ Resolver automáticos (${autoCnt})` : "🛠️ Auto-Reparo + Re-auditar";
+  }
+
+  const problems = Array.isArray(g.problems) ? g.problems : [];
+  if (!problems.length) {
+    listEl.innerHTML = `<div class="rem-zeroed">✅ Rede 100% zerada! Nenhum problema crítico, serviço parado, alerta pendente ou aparelho em quarentena. Score da casa: ${score}/100.</div>`;
+  } else {
+    const sevMap = {
+      critical: { lbl: "CRÍTICO", cls: "badge-danger" },
+      high: { lbl: "ALTO", cls: "badge-warn" },
+      medium: { lbl: "ATENÇÃO", cls: "badge-info" },
+      info: { lbl: "INFO", cls: "badge-neutral" },
+    };
+    listEl.innerHTML = problems.map((p, idx) => {
+      const sv = sevMap[p.severity] || sevMap.medium;
+      const stepsHtml = (p.steps || []).map((s) => `<li>${esc(s)}</li>`).join("");
+      const actsHtml = (p.actions || []).map((a) => {
+        const cls = a.style === "success" ? "rem-btn-success" : a.style === "primary" ? "rem-btn-primary" : "";
+        const payloadAttr = esc(JSON.stringify(a.payload || {}));
+        return `<button class="btn btn-sm ${cls}" type="button" onclick='runRemediationAction(${JSON.stringify(a.kind)}, ${JSON.stringify(a.payload || {})}, this)'>${esc(a.label)}</button>`;
+      }).join("");
+      return `
+        <article class="rem-card sev-${esc(p.severity || "medium")}">
+          <div class="rem-card-top">
+            <span class="badge ${sv.cls}">${sv.lbl}</span>
+            <span class="badge badge-neutral">${esc(p.category || "Rede")}</span>
+            <span class="rem-card-title">${idx + 1}. ${esc(p.title)}</span>
+          </div>
+          <div class="rem-card-why">${esc(p.why || "")}</div>
+          ${stepsHtml ? `<ol class="rem-steps">${stepsHtml}</ol>` : ""}
+          ${actsHtml ? `<div class="rem-actions">${actsHtml}</div>` : ""}
+        </article>`;
+    }).join("");
+  }
+
+  if (tipsEl) {
+    const tips = Array.isArray(g.tips) ? g.tips : [];
+    tipsEl.innerHTML = tips.map((t) => {
+      const st = (t.steps || []).map((s) => `<li>${esc(s)}</li>`).join("");
+      return `
+        <div class="rem-card">
+          <div class="rem-card-top">
+            <span class="badge badge-info">${esc(t.category || "Dica")}</span>
+            <span class="rem-card-title">${esc(t.title)}</span>
+          </div>
+          <div class="rem-card-why">${esc(t.why || "")}</div>
+          ${st ? `<ol class="rem-steps">${st}</ol>` : ""}
+        </div>`;
+    }).join("");
+  }
+}
+
+async function runRemediationAction(kind, payload = {}, btnEl = null) {
+  const av = window.SentinelAvatar;
+  if (kind === "open_cameras") {
+    navigate("cameras");
+    return;
+  }
+  if (kind === "xray_mac" && payload && payload.mac) {
+    if (typeof runDeepXray === "function") return runDeepXray(payload.mac);
+    navigate("lan");
+    return;
+  }
+
+  const origText = btnEl ? btnEl.textContent : "";
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = "Executando..."; }
+
+  try {
+    let res = null;
+    if (kind === "auto_fix") {
+      if (av && av.runAction) av.runAction("analyzing", "Zerando problemas automáticos", "Executando Auto-Reparo, limpando alertas falsos e re-auditando a rede...", { speak: "Iniciando correção automática para zerar os problemas da rede." });
+      res = await api("/api/remediation/auto-fix", { method: "POST" });
+      if (av && av.finishAction) av.finishAction("success", "Correções aplicadas", res.summary || "Problemas automáticos resolvidos.", { speak: `Correções concluídas. Restam ${res.guide ? res.guide.total_problems : 0} pendências manuais.` });
+    } else if (kind === "auto_heal") {
+      if (av && av.runAction) av.runAction("analyzing", "Auto-Reparo em andamento", "Verificando serviços, DNS, firewall e NAS USB...", { speak: "Executando auto-reparo completo." });
+      res = await api("/api/actions/auto-heal", { method: "POST" });
+      if (av && av.finishAction) av.finishAction("success", "Auto-Reparo concluído", res.summary || "Serviços recuperados.", { speak: res.summary || "Auto-reparo concluído." });
+    } else if (kind === "vuln_audit") {
+      if (av && av.runAction) av.runAction("analyzing", "Re-auditando vulnerabilidades", "Verificando UPnP do roteador e portas críticas na rede...", { speak: "Re-auditando a segurança da sua rede." });
+      res = await api("/api/security/vuln-audit", { method: "POST" });
+      const sc = res.house_score ?? "--";
+      if (av && av.finishAction) av.finishAction(sc >= 85 ? "success" : "warning", `Auditoria: Score ${sc}/100`, `Risco geral: ${res.overall_risk || "--"}.`, { speak: `Auditoria concluída. Pontuação da casa: ${sc} de 100.` });
+    } else if (kind === "optimize_dns") {
+      if (av && av.runAction) av.runAction("analyzing", "Otimizando DNS AdGuard", "Aplicando Cloudflare Security São Paulo + cache 16 MB...", { speak: "Otimizando velocidade do DNS." });
+      res = await api("/api/remediation/optimize-dns", { method: "POST" });
+      if (av && av.finishAction) av.finishAction("success", "DNS Otimizado", res.summary || "DNS acelerado.", { speak: "DNS otimizado com sucesso." });
+    } else if (kind === "ack_alerts") {
+      if (av && av.runAction) av.runAction("analyzing", "Zerando alertas antigos", "Limpando alertas e eventos resolvidos...", { speak: "Zerando alertas antigos do painel." });
+      res = await api("/api/remediation/ack-alerts", { method: "POST" });
+      if (av && av.finishAction) av.finishAction("success", "Alertas zerados", res.summary || "Alertas limpos.", { speak: "Alertas antigos zerados com sucesso." });
+    } else if (kind === "release_ip" && payload) {
+      if (av && av.runAction) av.runAction("analyzing", `Liberando ${payload.ip || "aparelho"}`, "Removendo regras de quarentena UFW e DNS...", { speak: `Liberando o dispositivo ${payload.ip || ""} da quarentena.` });
+      res = await api("/api/lan/quarantine/release", { method: "POST", body: JSON.stringify({ ip: payload.ip || "", mac: payload.mac || "" }) });
+      if (av && av.finishAction) av.finishAction("success", "Aparelho liberado", `${payload.ip || payload.mac} liberado da quarentena.`, { speak: `Dispositivo ${payload.ip || ""} liberado com sucesso.` });
+    }
+    if (res && res.guide) {
+      renderRemediationGuide(res.guide);
+    } else {
+      await refreshRemediationGuide(true);
+    }
+    await refreshOverview();
+  } catch (err) {
+    if (av && av.finishAction) av.finishAction("warning", "Falha na ação", err.message || "Erro ao executar correção.");
+    showGlobalNotice(`Erro ao executar correção: ${err.message}`);
+  } finally {
+    if (btnEl) { btnEl.disabled = false; btnEl.textContent = origText; }
+  }
+}

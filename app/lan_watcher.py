@@ -47,6 +47,12 @@ BENIGN_HEURISTIC_SUFFIXES = (
     "microsoft.com", "windows.com", "windowsupdate.com", "msedge.net", "office.com", "live.com",
     "netflix.com", "nflxvideo.net", "spotify.com", "scdn.co", "playstation.net", "xboxlive.com",
     "tuyaus.com", "tuyaeu.com", "tuyacn.com", "amazon.com", "a2z.com",
+    "measurement-lab.org", "oaiusercontent.com", "openai.com", "chatgpt.com",
+    "anthropic.com", "claude.ai", "on.aws", "railway.app", "vercel.app",
+    "pages.dev", "workers.dev", "cloudflareinsights.com", "cloudflare.com",
+    "github.com", "githubusercontent.com", "google.com", "youtube.com",
+    "ytimg.com", "ggpht.com", "globo.com", "uol.com.br", "mercadolivre.com.br",
+    "ifood.com.br", "amplitude.com", "sentry.io", "aws.dev",
 )
 
 def score_domain(domain: str) -> tuple[float, list[str]]:

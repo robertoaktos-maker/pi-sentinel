@@ -64,6 +64,7 @@ from .honeypot import LanHoneypot
 from .quarantine import DEFAULT_QUARANTINE_MSG, QuarantineManager, deep_xray_device
 from .vuln_auditor import VulnerabilityAuditor
 from .ai_actions import execute_ai_command, run_auto_heal
+from .remediation_guide import build_remediation_guide, optimize_adguard_dns_fast, run_remediation_autofix
 from .lan_watcher import LanAndDnsWatcher
 from .port_auditor import audit_lan_host
 from .report_builder import build_printable_report_html
@@ -335,7 +336,7 @@ async def lifespan(_app: FastAPI):
     wifi_wids.stop()
 
 
-UI_BUILD = "2026.12.12-v3.1"
+UI_BUILD = "2026.12.12-v3.2"
 
 
 app = FastAPI(
@@ -1262,6 +1263,36 @@ def _ai_action_ctx() -> dict[str, Any]:
 @app.post("/api/actions/auto-heal")
 def api_actions_auto_heal():
     return run_auto_heal(_ai_action_ctx())
+
+
+@app.get("/api/remediation")
+def api_remediation_guide():
+    return build_remediation_guide(_ai_action_ctx())
+
+
+@app.post("/api/remediation/auto-fix")
+def api_remediation_auto_fix():
+    return run_remediation_autofix(_ai_action_ctx())
+
+
+@app.post("/api/remediation/optimize-dns")
+def api_remediation_optimize_dns():
+    res = optimize_adguard_dns_fast()
+    return {**res, "guide": build_remediation_guide(_ai_action_ctx())}
+
+
+@app.post("/api/remediation/ack-alerts")
+def api_remediation_ack_alerts():
+    with db.get_conn() as conn:
+        c_ack = conn.execute("UPDATE alerts SET acknowledged = 1 WHERE acknowledged = 0").rowcount
+        c_tl = conn.execute("UPDATE timeline_events SET status = 'resolved' WHERE status != 'resolved' AND status != 'resolvido'").rowcount
+    return {
+        "ok": True,
+        "acknowledged": c_ack,
+        "resolved_timeline": c_tl,
+        "summary": f"Zerados {c_ack} alerta(s) e {c_tl} evento(s) antigos.",
+        "guide": build_remediation_guide(_ai_action_ctx()),
+    }
 
 
 @app.post("/api/ai/execute")

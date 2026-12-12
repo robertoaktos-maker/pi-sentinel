@@ -1,5 +1,5 @@
 /* Pi-Sentinel Interactive Animated Avatar Module (v1.0)
- * Lightweight GPU-accelerated animations (transform + opacity) tuned for Pi 3B & DESK DISPLAY.
+ * Lightweight GPU-accelerated animations (transform + opacity) tuned for Pi 3B & LG K500.
  */
 
 :root {
@@ -626,7 +626,7 @@
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
-/* ==================== RESPONSIVE (DESK DISPLAY & MOBILE) ==================== */
+/* ==================== RESPONSIVE (LG K500 & MOBILE) ==================== */
 @media (max-width: 680px) {
   .sa-stage {
     padding: 12px;
@@ -836,4 +836,169 @@
 }
 .sa-act-step:last-child {
   border-bottom: none;
+}
+
+
+/* ==================== GUIDED REMEDIATION CENTER (v3.2) ==================== */
+.rem-panel {
+  margin: 0 0 16px 0;
+  padding: 16px 18px;
+  border-radius: 14px;
+  border: 1px solid rgba(14, 165, 233, 0.28);
+  background: linear-gradient(180deg, #ffffff 0%, #f8fbff 100%);
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
+}
+.rem-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  margin-bottom: 10px;
+}
+.rem-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.rem-title {
+  font-size: 15px;
+  font-weight: 800;
+  color: #0f172a;
+}
+.rem-subtitle {
+  font-size: 12.5px;
+  color: #475569;
+  margin-top: 3px;
+}
+.rem-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.rem-progress-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.rem-progress-track {
+  flex: 1;
+  height: 8px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+.rem-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #0ea5e9, #10b981);
+  transition: width 0.35s ease;
+}
+.rem-progress-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: #0f172a;
+  min-width: 44px;
+  text-align: right;
+}
+.rem-list {
+  display: grid;
+  gap: 10px;
+}
+.rem-loading {
+  font-size: 13px;
+  color: #64748b;
+  padding: 6px 0;
+}
+.rem-zeroed {
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.12), rgba(14, 165, 233, 0.08));
+  border: 1px solid rgba(16, 185, 129, 0.38);
+  color: #065f46;
+  font-weight: 700;
+  font-size: 14px;
+}
+.rem-card {
+  padding: 12px 14px;
+  border-radius: 11px;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-left: 4px solid #0ea5e9;
+}
+.rem-card.sev-critical {
+  border-left-color: #dc2626;
+  background: #fffafa;
+}
+.rem-card.sev-high {
+  border-left-color: #ea580c;
+  background: #fffdf9;
+}
+.rem-card.sev-medium {
+  border-left-color: #2563eb;
+}
+.rem-card-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 5px;
+}
+.rem-card-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #0f172a;
+}
+.rem-card-why {
+  font-size: 12.5px;
+  color: #475569;
+  margin-bottom: 7px;
+  line-height: 1.45;
+}
+.rem-steps {
+  margin: 0 0 9px 18px;
+  padding: 0;
+  font-size: 12.5px;
+  color: #1e293b;
+  line-height: 1.5;
+}
+.rem-steps li {
+  margin-bottom: 3px;
+}
+.rem-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.rem-btn-primary {
+  background: #0284c7 !important;
+  color: #fff !important;
+  border-color: #0284c7 !important;
+  font-weight: 600;
+}
+.rem-btn-success {
+  background: #059669 !important;
+  color: #fff !important;
+  border-color: #059669 !important;
+  font-weight: 600;
+}
+.rem-tips {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed #cbd5e1;
+  font-size: 12.5px;
+  color: #334155;
+}
+.rem-tips summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: #0369a1;
+  user-select: none;
+}
+.rem-tips-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
 }

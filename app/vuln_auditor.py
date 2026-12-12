@@ -266,14 +266,25 @@ def _audit_single_device(dev: dict[str, Any], gateway_ip: str) -> dict[str, Any]
                 open_ports.append(res)
     open_ports.sort(key=lambda x: x["port"])
 
-    # Check RTSP unauthenticated if port 554 is open
+    # Check RTSP unauthenticated if port 554 is open, and downgrade empty inetd FTP stubs
     rtsp_unauth = False
     for p in open_ports:
-        if p["port"] == 554:
+        if p["port"] == 21:
+            banner_l = (p.get("banner") or "").lower()
+            if "can't execute" in banner_l or "no such file" in banner_l:
+                p["risk"] = "info"
+                p["note"] = "Porta 21 anunciada sem servidor FTP instalado (inetd vazio — inofensiva)."
+        elif p["port"] == 554:
             rtsp_unauth = _check_rtsp_unauth(ip)
             if rtsp_unauth:
                 p["risk"] = "critical"
                 p["note"] = "RTSP respondeu 200 OK SEM exigir senha (401)! Ative senha na câmera imediatamente."
+            elif dtype == "camera_ip":
+                p["risk"] = "info"
+                p["note"] = "RTSP de câmera IP protegido por autenticação (não liberou sem senha)."
+        elif p["port"] == 5000 and dtype == "camera_ip":
+            p["risk"] = "info"
+            p["note"] = "Serviço ONVIF local padrão de câmera IP."
 
     # Context-aware risk scoring (router HTTP/DNS/HTTPS is expected on gateway)
     findings: list[str] = []
