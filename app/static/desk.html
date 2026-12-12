@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>Pi-Sentinel — Tela de mesa</title>
+  <meta name="theme-color" content="#2454E6" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/png" href="/static/favicon.png?v=5.1" />
+  <link rel="apple-touch-icon" href="/static/icon-192.png?v=5.1" />
+  <style>
+    @font-face {
+      font-family: "Manrope";
+      font-weight: 400 700;
+      font-display: swap;
+      src: url("/static/fonts/manrope-latin-400-700.woff2") format("woff2");
+    }
+    @font-face {
+      font-family: "IBM Plex Mono";
+      font-weight: 400;
+      font-display: swap;
+      src: url("/static/fonts/ibm-plex-mono-latin-400.woff2") format("woff2");
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      min-height: 100%;
+      background: #F5F8FF;
+      color: #18233A;
+      font-family: "Manrope", Arial, sans-serif;
+      font-size: 14px;
+      line-height: 1.45;
+    }
+    .mono { font-family: "IBM Plex Mono", monospace; font-size: 13px; }
+    .wrap { max-width: 920px; margin: 0 auto; padding: 12px 14px 20px; }
+    .top {
+      display: -webkit-flex;
+      display: flex;
+      -webkit-align-items: center;
+      align-items: center;
+      -webkit-justify-content: space-between;
+      justify-content: space-between;
+      border-bottom: 1px solid #DCE4F0;
+      padding-bottom: 10px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+    .top-left {
+      display: -webkit-flex;
+      display: flex;
+      -webkit-align-items: center;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .desk-logo {
+      display: block;
+      height: 24px;
+      width: auto;
+      margin-right: 14px;
+    }
+    .clock { font-size: 26px; font-weight: 700; color: #18233A; }
+    .date-str { font-size: 13px; color: #52617A; margin-left: 10px; }
+    .top-btn {
+      background: #FFFFFF;
+      border: 1px solid #DCE4F0;
+      color: #18233A;
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 13px;
+      font-weight: 600;
+      text-decoration: none;
+      margin-left: 6px;
+      cursor: pointer;
+    }
+    .status-strip {
+      background: #EAF1FF;
+      border: 1px solid #DCE4F0;
+      border-radius: 8px;
+      padding: 12px 14px;
+      margin-bottom: 12px;
+      display: -webkit-flex;
+      display: flex;
+      -webkit-align-items: center;
+      align-items: center;
+      -webkit-justify-content: space-between;
+      justify-content: space-between;
+      flex-wrap: wrap;
+    }
+    .status-strip.warn { background: #FFF4DC; }
+    .status-strip.crit { background: #FDECEF; }
+    .status-title { font-size: 16px; font-weight: 700; color: #17664A; }
+    .status-strip.warn .status-title { color: #8A5100; }
+    .status-strip.crit .status-title { color: #A62936; }
+    .status-sub { font-size: 13px; color: #52617A; margin-top: 2px; }
+    .badge {
+      display: inline-block;
+      padding: 3px 8px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      background: #EEF3FA;
+      color: #52617A;
+    }
+    .badge.ok { background: #E7F5EE; color: #17664A; }
+    .badge.warn { background: #FFF4DC; color: #8A5100; }
+    .badge.crit { background: #FDECEF; color: #A62936; }
+    .row-grid {
+      display: -webkit-flex;
+      display: flex;
+      -webkit-flex-wrap: wrap;
+      flex-wrap: wrap;
+      margin: 0 -5px 10px;
+    }
+    .tile {
+      -webkit-flex: 1 1 22%;
+      flex: 1 1 22%;
+      min-width: 135px;
+      background: #FFFFFF;
+      border: 1px solid #DCE4F0;
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin: 5px;
+    }
+    .tile .lbl { font-size: 12px; color: #52617A; font-weight: 600; }
+    .tile .val { font-size: 20px; font-weight: 700; color: #18233A; margin-top: 2px; }
+    .tile .sub { font-size: 12px; color: #52617A; margin-top: 2px; }
+    .panel {
+      background: #FFFFFF;
+      border: 1px solid #DCE4F0;
+      border-radius: 8px;
+      margin-bottom: 12px;
+    }
+    .panel-head {
+      padding: 10px 14px;
+      border-bottom: 1px solid #DCE4F0;
+      font-size: 15px;
+      font-weight: 650;
+      color: #18233A;
+    }
+    .panel-body { padding: 10px 14px; }
+    .svcs {
+      display: -webkit-flex;
+      display: flex;
+      -webkit-flex-wrap: wrap;
+      flex-wrap: wrap;
+      margin: 0 -4px 10px;
+    }
+    .svc {
+      margin: 4px;
+      background: #FFFFFF;
+      border: 1px solid #DCE4F0;
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 13px;
+    }
+    .ev-row {
+      padding: 8px 0;
+      border-bottom: 1px solid #DCE4F0;
+      font-size: 13px;
+    }
+    .ev-row:last-child { border-bottom: none; }
+    .foot { text-align: center; font-size: 12px; color: #52617A; margin-top: 8px; }
+    .desk-av-wrap {
+      width: 64px; height: 64px; border-radius: 14px; overflow: hidden; flex-shrink: 0;
+      margin-right: 12px; border: 2px solid #22e3d0; background: #091224;
+      box-shadow: 0 0 14px rgba(34,227,208,0.35);
+      animation: d-float 3.6s ease-in-out infinite;
+    }
+    .status-strip.warn .desk-av-wrap { border-color: #f59e0b; box-shadow: 0 0 14px rgba(245,158,11,0.4); }
+    .status-strip.crit .desk-av-wrap { border-color: #ef4444; box-shadow: 0 0 16px rgba(239,68,68,0.55); animation: d-shake 1.3s ease-in-out infinite; }
+    .desk-av-wrap img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    @keyframes d-float { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-3px)} }
+    @keyframes d-shake { 0%,100%{transform:translateX(0)} 20%{transform:translateX(-2px)} 40%{transform:translateX(2px)} 60%{transform:translateX(-1px)} }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top">
+      <div class="top-left">
+        <img class="desk-logo" src="/static/logo.png?v=5.1" alt="Pi-Sentinel" />
+        <span class="clock" id="d-clock">--:--</span>
+        <span class="date-str" id="d-date">Pi-Sentinel</span>
+      </div>
+      <div>
+        <button class="top-btn" type="button" onclick="goFull()">Tela cheia</button>
+        <a class="top-btn" href="/">Painel completo</a>
+      </div>
+    </div>
+
+    <div class="status-strip" id="d-banner">
+      <div style="display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;">
+        <div class="desk-av-wrap"><img id="d-avatar-img" src="/static/avatars/avatar-idle.jpg?v=1.0" alt="Agente Pi-Sentinel" /></div>
+        <div>
+        <div class="status-title" id="d-status-title">Carregando...</div>
+        <div class="status-sub" id="d-headline">Aguardando dados do Pi-Sentinel</div>
+        </div>
+      </div>
+      <span class="badge" id="d-score">--/100</span>
+    </div>
+
+    <div class="svcs" id="d-svcs"></div>
+
+    <div class="row-grid">
+      <div class="tile">
+        <div class="lbl">Rede LAN</div>
+        <div class="val" id="d-lan">--</div>
+        <div class="sub" id="d-lan-sub">dispositivos</div>
+      </div>
+      <div class="tile">
+        <div class="lbl">Radar Wi-Fi</div>
+        <div class="val" id="d-wifi">--</div>
+        <div class="sub" id="d-wifi-sub">wlan1</div>
+      </div>
+      <div class="tile">
+        <div class="lbl">Saúde do Pi 3</div>
+        <div class="val" id="d-temp">--°C</div>
+        <div class="sub mono" id="d-ram">RAM --</div>
+      </div>
+      <div class="tile">
+        <div class="lbl">Armazenamento</div>
+        <div class="val" id="d-usb">0</div>
+        <div class="sub" id="d-usb-sub">Indisponível</div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">Eventos recentes</div>
+      <div class="panel-body" id="d-events">
+        <div class="ev-row">Carregando eventos...</div>
+      </div>
+    </div>
+
+    <div class="foot" id="d-foot">Atualização automática a cada 10s</div>
+    <div class="foot">Pi-Sentinel • Desenvolvido por Roberto Felix Vieira</div>
+  </div>
+
+  <script>
+    var lastOk = "";
+    function pad(n) { return n < 10 ? "0" + n : "" + n; }
+    function esc(s) {
+      return String(s == null ? "" : s)
+        .replace(/&/g, "&amp;").replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+    function fmtClock() {
+      var now = new Date();
+      document.getElementById("d-clock").textContent = pad(now.getHours()) + ":" + pad(now.getMinutes());
+      document.getElementById("d-date").textContent = pad(now.getDate()) + "/" + pad(now.getMonth() + 1) + " • Pi-Sentinel";
+    }
+    function fmtTs(ts) {
+      if (!ts) return "--:--";
+      var d = new Date(ts * 1000);
+      return pad(d.getHours()) + ":" + pad(d.getMinutes());
+    }
+    function goFull() {
+      var el = document.documentElement;
+      if (el.requestFullscreen) el.requestFullscreen();
+      else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+    }
+    function sevClass(s) {
+      if (s === "critical") return "crit";
+      if (s === "high" || s === "medium") return "warn";
+      if (s === "ok") return "ok";
+      return "";
+    }
+    function sevLabel(s) {
+      if (s === "critical") return "Crítico";
+      if (s === "high" || s === "medium") return "Atenção";
+      if (s === "ok") return "Operacional";
+      return "Info";
+    }
+    function renderData(d) {
+      var stark = d.stark || {};
+      var sys = d.system || {};
+      var counts = d.counts || {};
+      var posture = d.posture || {};
+      var svcs = stark.services || {};
+
+      var anyDown = false;
+      var svcHtml = "";
+      var keys = Object.keys(svcs);
+      for (var i = 0; i < keys.length; i++) {
+        var s = svcs[keys[i]];
+        if (!s.ok) anyDown = true;
+        svcHtml += '<div class="svc">' + esc(s.name) + ' <span class="badge ' + (s.ok ? "ok" : "crit") + '">' + (s.ok ? "Operacional" : "Indisponível") + '</span></div>';
+      }
+      var wd = stark.watchdog || {};
+      svcHtml += '<div class="svc">Monitor PC <span class="badge ' + (wd.online ? "ok" : "") + '">' + (wd.online ? "Operacional" : "Inativo") + '</span></div>';
+      document.getElementById("d-svcs").innerHTML = svcHtml;
+
+      var banner = document.getElementById("d-banner");
+      var title = document.getElementById("d-status-title");
+      if (anyDown || posture.level === "critical") {
+        banner.className = "status-strip crit";
+      var av = document.getElementById("d-avatar-img"); if (av) av.src = "/static/avatars/avatar-anomaly.jpg?v=1.0";
+        title.textContent = anyDown ? "Crítico — serviço indisponível" : "Alerta crítico na rede";
+      } else if (posture.level === "warning" || (counts.lan_untrusted || 0) > 0) {
+        banner.className = "status-strip warn";
+        title.textContent = "Atenção — eventos pendentes";
+      } else {
+        banner.className = "status-strip";
+        title.textContent = "Operacional";
+      }
+
+      document.getElementById("d-headline").textContent = stark.headline || posture.summary || "";
+      document.getElementById("d-score").textContent = "Postura " + (posture.score != null ? posture.score : "--") + "/100";
+
+      document.getElementById("d-lan").textContent = counts.lan_devices != null ? counts.lan_devices : "--";
+      document.getElementById("d-lan-sub").textContent = (counts.lan_untrusted || 0) + " pendente(s)";
+      document.getElementById("d-wifi").textContent = counts.wifi_aps != null ? counts.wifi_aps : "--";
+      document.getElementById("d-wifi-sub").textContent = "Canal " + ((d.wids && d.wids.current_channel) || "—");
+      document.getElementById("d-temp").textContent = (sys.temp_c != null ? sys.temp_c : "--") + "°C";
+      document.getElementById("d-ram").textContent = "RAM " + (sys.mem_used_mb || 0) + "/" + (sys.mem_total_mb || 0) + " MB";
+      document.getElementById("d-usb").textContent = counts.usb_mounts || 0;
+      document.getElementById("d-usb-sub").textContent = (d.usb && d.usb.length) ? d.usb[0].name : "Armazenamento indisponível";
+
+      var evs = stark.evidence || [];
+      var evBox = document.getElementById("d-events");
+      if (!evs.length) {
+        evBox.innerHTML = '<div class="ev-row">Nenhum evento registrado nas últimas 24 horas.</div>';
+      } else {
+        var html = "";
+        var max = Math.min(evs.length, 5);
+        for (var j = 0; j < max; j++) {
+          var e = evs[j];
+          html += '<div class="ev-row"><span class="mono">' + fmtTs(e.ts) + '</span> ' +
+            '<span class="badge ' + sevClass(e.severity) + '">' + sevLabel(e.severity) + '</span> ' +
+            esc(e.title) + '</div>';
+        }
+        evBox.innerHTML = html;
+      }
+
+      var now = new Date();
+      lastOk = pad(now.getHours()) + ":" + pad(now.getMinutes()) + ":" + pad(now.getSeconds());
+      var av = document.getElementById("d-avatar-img");
+      if (av) {
+        var bCls = document.getElementById("d-banner").className || "";
+        av.src = bCls.indexOf("crit") >= 0 ? "/static/avatars/avatar-anomaly.jpg?v=1.0" : (bCls.indexOf("warn") >= 0 ? "/static/avatars/avatar-warning.jpg?v=1.0" : "/static/avatars/avatar-idle.jpg?v=1.0");
+      }
+      document.getElementById("d-foot").textContent = "Atualizado às " + lastOk + " • " + (sys.ip || "192.168.0.100");
+    }
+
+    function showOffline() {
+      var banner = document.getElementById("d-banner");
+      banner.className = "status-strip crit";
+      document.getElementById("d-status-title").textContent = "Serviço indisponível";
+      document.getElementById("d-headline").textContent = "Sem resposta de 192.168.0.100:8000" + (lastOk ? " (última atualização às " + lastOk + ")" : "");
+    }
+
+    function getDeskToken() {
+      var q = window.location.search || "";
+      var m = q.match(/[?&]token=([^&]+)/);
+      return m ? decodeURIComponent(m[1]) : "";
+    }
+    function poll() {
+      var xhr = new XMLHttpRequest();
+      var tok = getDeskToken();
+      var url = "/api/desk/summary" + (tok ? "?token=" + encodeURIComponent(tok) : "");
+      xhr.open("GET", url, true);
+      xhr.timeout = 7000;
+      xhr.onreadystatechange = function () {
+        if (xhr.readyState !== 4) return;
+        if (xhr.status === 200) {
+          try { renderData(JSON.parse(xhr.responseText)); } catch (e) {}
+        } else {
+          showOffline();
+        }
+      };
+      xhr.onerror = xhr.ontimeout = showOffline;
+      xhr.send();
+    }
+
+    fmtClock();
+    poll();
+    setInterval(fmtClock, 15000);
+    setInterval(poll, 10000);
+  </script>
+</body>
+</html>

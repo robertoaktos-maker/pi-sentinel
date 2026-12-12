@@ -1,0 +1,29 @@
+# Runtime data, databases & secrets (NEVER commit)
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+.env
+.env.*
+.session_secret
+settings.json
+vuln_audit_latest.json
+watchdog/watchdog_config.json
+watchdog/watchdog.log
+
+# Python & virtualenvs
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# Backups, logs & OS files
+*.bak
+*.log
+*.tmp
+.DS_Store
+Thumbs.db

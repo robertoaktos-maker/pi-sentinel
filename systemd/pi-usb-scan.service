@@ -1,0 +1,11 @@
+[Unit]
+Description=Pi-Sentinel Boot USB Storage Scan
+After=local-fs.target systemd-udev-settle.service
+Wants=systemd-udev-settle.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/pi-usb-mount.sh scan
+
+[Install]
+WantedBy=multi-user.target

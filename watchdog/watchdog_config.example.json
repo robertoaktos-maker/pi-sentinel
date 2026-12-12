@@ -1,0 +1,8 @@
+{
+  "pi_ip": "192.168.0.100",
+  "pi_port": 8000,
+  "watchdog_token": "COLE_AQUI_O_WATCHDOG_TOKEN_DO_PI_SENTINEL",
+  "host_name": "PC-Gigabit",
+  "check_interval_sec": 30,
+  "speedtest_poll_sec": 1.5
+}

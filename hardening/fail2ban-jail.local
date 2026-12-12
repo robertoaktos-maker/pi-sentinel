@@ -1,0 +1,16 @@
+[DEFAULT]
+backend = systemd
+banaction = nftables-multiport
+banaction_allports = nftables-multiport
+ignoreip = 127.0.0.1/8 ::1
+bantime = 1h
+bantime.increment = true
+bantime.factor = 2
+bantime.maxtime = 24h
+findtime = 10m
+maxretry = 4
+
+[sshd]
+enabled = true
+port = ssh
+mode = aggressive

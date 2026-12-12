@@ -1,0 +1,1173 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pi-Sentinel — Monitoramento de Rede</title>
+  <meta name="theme-color" content="#2454E6" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/png" href="/static/favicon.png?v=5.1" />
+  <link rel="apple-touch-icon" href="/static/icon-192.png?v=5.1" />
+  <link rel="stylesheet" href="/static/styles.css?v=9.0" />
+  <link rel="stylesheet" href="/static/avatar-agent.css?v=2.0" />
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Ir para o conteúdo principal</a>
+
+  <div class="app-shell">
+    <div class="sidebar-overlay" id="sidebar-overlay" onclick="toggleSidebar(false)"></div>
+
+    <!-- Light Sidebar Menu -->
+    <aside class="sidebar" id="sidebar" aria-label="Navegação principal">
+      <div class="sidebar-brand">
+        <div class="brand-id">
+          <img class="brand-logo" src="/static/logo.png?v=5.1" alt="Pi-Sentinel" />
+          <span class="brand-host" id="sb-host">192.168.0.100</span>
+        </div>
+        <button class="sidebar-close" type="button" onclick="toggleSidebar(false)" aria-label="Fechar menu">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <nav class="sidebar-nav">
+        <div class="nav-group">Monitoramento</div>
+        <button class="nav-item active" type="button" data-view="overview" onclick="navigate('overview')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="8" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="15" width="7" height="6" rx="1"/></svg>
+          <span>Visão geral</span>
+          <span class="nav-count" id="nav-cnt-alerts"></span>
+        </button>
+
+        <button class="nav-item" type="button" data-view="lan" onclick="navigate('lan')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="3" width="20" height="14" rx="1.5"/><path d="M8 21h8M12 17v4"/></svg>
+          <span>Rede LAN</span>
+          <span class="nav-count" id="nav-cnt-lan">0</span>
+        </button>
+
+        <button class="nav-item" type="button" data-view="dns" onclick="navigate('dns')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <span>DNS</span>
+          <span class="nav-count" id="nav-cnt-dns">0</span>
+        </button>
+
+        <button class="nav-item" type="button" data-view="wifi" onclick="navigate('wifi')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="19.5" r="0.8" fill="currentColor"/></svg>
+          <span>Radar Wi-Fi</span>
+          <span class="nav-count" id="nav-cnt-wifi">0</span>
+        </button>
+
+        <button class="nav-item" type="button" data-view="usb" onclick="navigate('usb')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="6" width="20" height="12" rx="1.5"/><circle cx="7" cy="12" r="1" fill="currentColor"/><path d="M12 12h6"/></svg>
+          <span>Armazenamento</span>
+          <span class="nav-count" id="nav-cnt-usb">0</span>
+        </button>
+
+        <button class="nav-item" type="button" data-view="cameras" onclick="navigate('cameras')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
+          <span>Câmeras IP</span>
+          <span class="nav-count" id="nav-cnt-cameras">0</span>
+        </button>
+
+        <div class="nav-group">Análise e Sistema</div>
+        <button class="nav-item" type="button" data-view="ai" onclick="navigate('ai')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span>Analista IA</span>
+        </button>
+
+        <button class="nav-item" type="button" data-view="settings" onclick="navigate('settings')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>Configurações</span>
+        </button>
+
+        <div class="nav-group">Acessos diretos</div>
+        <a class="nav-item" id="nav-ext-files" href="#" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          <span>FileBrowser</span>
+          <span class="nav-count">:8080</span>
+        </a>
+        <a class="nav-item" id="nav-ext-adguard" href="#" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 8v4l3 2"/></svg>
+          <span>AdGuard Home</span>
+          <span class="nav-count">:3000</span>
+        </a>
+        <a class="nav-item" id="nav-ext-desk" href="/desk" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="6" y="2" width="12" height="20" rx="1.5"/><line x1="12" y1="18" x2="12.01" y2="18" stroke-width="2.2"/></svg>
+          <span>Tela de mesa</span>
+          <span class="nav-count">/desk</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="sidebar-footer-row">
+          <span>Raspberry Pi 3</span>
+          <span class="mono" id="sb-temp">--°C</span>
+        </div>
+        <div class="sidebar-footer-row">
+          <span>Memória RAM</span>
+          <span class="mono" id="sb-ram">--</span>
+        </div>
+        <button class="btn btn-sm" type="button" onclick="logoutSession()" style="margin-top:6px;width:100%;">Sair</button>
+        <div class="sidebar-credit">
+          <div>Desenvolvido por <strong>Roberto Felix Vieira</strong></div>
+          <div class="cell-secondary">Open Source • MIT</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Content Column -->
+    <div class="main-col">
+      <div class="mobile-bar">
+        <button class="mobile-menu-btn" type="button" onclick="toggleSidebar(true)" aria-label="Abrir menu">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          <span>Menu</span>
+        </button>
+        <img class="mobile-brand-logo" src="/static/logo.png?v=5.1" alt="Pi-Sentinel" />
+        <span class="badge badge-neutral" id="mobile-status-badge">Carregando</span>
+      </div>
+
+      <main class="content" id="main-content">
+        <div class="notice-banner" id="global-notice" role="status" aria-live="polite">
+          <span id="global-notice-text"></span>
+          <button class="btn btn-sm" type="button" onclick="refreshCurrentView()">Tentar novamente</button>
+        </div>
+
+        <!-- ==================== 1. VISÃO GERAL ==================== -->
+        <section class="view active" id="view-overview" aria-labelledby="title-overview">
+          <header class="page-header">
+            <div>
+              <h1 class="page-title" id="title-overview">Visão geral</h1>
+              <div class="page-meta">
+                <span id="ov-monitor-badge" class="badge badge-neutral">Carregando</span>
+                <span id="ov-last-update">Última atualização: --</span>
+                <span id="ov-watchdog-meta"></span>
+              </div>
+            </div>
+            <div class="page-actions">
+              <a class="btn" href="/report" target="_blank" rel="noopener">Exportar relatório</a>
+              <button class="btn" type="button" id="btn-ov-briefing" onclick="runBriefingFromOverview()">Briefing IA</button>
+              <button class="btn" type="button" onclick="refreshOverview()">Atualizar</button>
+            </div>
+          </header>
+
+          <!-- Compact Status Strip -->
+          <div class="status-strip" id="ov-status-strip">
+            <div class="strip-cell">
+              <span class="strip-label">Serviços</span>
+              <div class="strip-value-row">
+                <span class="strip-value" id="strip-services">--</span>
+                <span class="badge badge-neutral" id="strip-services-badge">--</span>
+              </div>
+              <span class="strip-sub" id="strip-services-sub">Verificando serviços</span>
+            </div>
+            <div class="strip-cell">
+              <span class="strip-label">Dispositivos na LAN</span>
+              <div class="strip-value-row">
+                <span class="strip-value" id="strip-lan">--</span>
+                <span class="badge badge-neutral" id="strip-lan-badge">--</span>
+              </div>
+              <span class="strip-sub" id="strip-lan-sub">Monitoramento ARP</span>
+            </div>
+            <div class="strip-cell">
+              <span class="strip-label">Alertas abertos</span>
+              <div class="strip-value-row">
+                <span class="strip-value" id="strip-alerts">--</span>
+                <span class="badge badge-neutral" id="strip-alerts-badge">--</span>
+              </div>
+              <span class="strip-sub" id="strip-alerts-sub">Eventos pendentes</span>
+            </div>
+            <div class="strip-cell">
+              <span class="strip-label">Radar Wi-Fi</span>
+              <div class="strip-value-row">
+                <span class="strip-value" id="strip-wifi">--</span>
+                <span class="badge badge-neutral" id="strip-wifi-badge">--</span>
+              </div>
+              <span class="strip-sub" id="strip-wifi-sub">Interface wlan1</span>
+            </div>
+          </div>
+
+          <!-- Primary Area: Recent Events Table -->
+          <section class="panel" aria-labelledby="sec-events-title">
+            <div class="panel-head">
+              <h2 class="section-title" id="sec-events-title">Eventos recentes</h2>
+              <span class="cell-secondary" id="ov-events-count">Carregando...</span>
+            </div>
+            <div class="toolbar">
+              <div class="search-wrap">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input class="search-input" id="ov-event-search" type="search" placeholder="Filtrar eventos por texto, IP ou origem..." oninput="renderEventsTable()" aria-label="Filtrar eventos recentes" />
+              </div>
+              <div class="filter-group" id="ov-event-filters" role="group" aria-label="Filtrar categoria de eventos">
+                <button class="filter-btn active" type="button" onclick="setEventFilter('all', this)">Todos</button>
+                <button class="filter-btn" type="button" onclick="setEventFilter('device_new', this)">Rede LAN</button>
+                <button class="filter-btn" type="button" onclick="setEventFilter('wifi_alert', this)">Wi-Fi</button>
+                <button class="filter-btn" type="button" onclick="setEventFilter('dns', this)">DNS</button>
+                <button class="filter-btn" type="button" onclick="setEventFilter('service', this)">Serviços</button>
+                <button class="filter-btn" type="button" onclick="setEventFilter('security', this)">Segurança</button>
+                <button class="filter-btn" type="button" onclick="setEventFilter('usb', this)">Armazenamento</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Hora</th>
+                    <th>Evento</th>
+                    <th class="col-hide-sm">Origem</th>
+                    <th>Severidade</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="ov-events-tbody">
+                  <tr><td colspan="5"><div class="state-box">Carregando eventos...</div></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- Complementary Activity & Internet SLA Chart -->
+          <section class="panel" id="ov-activity-panel" aria-labelledby="sec-activity-title">
+            <div class="panel-head" style="flex-wrap:wrap;gap:10px;">
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <h2 class="section-title" id="sec-activity-title">Qualidade da internet e DNS</h2>
+                <div class="filter-group" id="ov-chart-tabs" role="tablist" aria-label="Modo do gráfico">
+                  <button class="filter-btn active" type="button" onclick="setActivityChartMode('wan24', this)">Internet 24h</button>
+                  <button class="filter-btn" type="button" onclick="setActivityChartMode('wan7d', this)">Internet 7 dias</button>
+                  <button class="filter-btn" type="button" onclick="setActivityChartMode('dns24', this)">DNS 24h</button>
+                </div>
+              </div>
+              <div class="chart-summary-row" id="ov-chart-summary"></div>
+            </div>
+            <div class="chart-container">
+              <svg class="chart-svg" id="ov-activity-svg" viewBox="0 0 600 150" preserveAspectRatio="none" role="img" aria-label="Gráfico de atividade e latência"></svg>
+              <div class="chart-axis-row" id="ov-chart-axis">
+                <span>24h atrás</span>
+                <span>12h atrás</span>
+                <span>Agora</span>
+              </div>
+              <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;font-size:13px;" id="ov-speed-pub-bar">
+                  <span class="cell-secondary">Carregando velocidade e IP público...</span>
+                </div>
+                <button class="btn btn-sm" type="button" id="btn-speedtest-now" onclick="runSpeedtestNow()">Testar velocidade</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Compact Pi Health + Secondary Security Posture -->
+          <div class="overview-bottom-grid">
+            <section class="panel" aria-labelledby="sec-pi-health">
+              <div class="panel-head">
+                <h2 class="section-title" id="sec-pi-health">Saúde do Raspberry Pi 3</h2>
+                <span class="mono" id="ov-pi-uptime">--</span>
+              </div>
+              <div class="panel-body">
+                <div class="health-metrics">
+                  <div class="health-metric">
+                    <div class="k">Memória RAM</div>
+                    <div class="v" id="ov-ram-pct">--%</div>
+                    <div class="s mono" id="ov-ram-detail">-- / -- MB</div>
+                    <div class="meter" id="ov-ram-meter"><span style="width:0%"></span></div>
+                  </div>
+                  <div class="health-metric">
+                    <div class="k">Temperatura CPU</div>
+                    <div class="v" id="ov-temp-val">--°C</div>
+                    <div class="s mono" id="ov-load-detail">Carga --</div>
+                    <div class="meter" id="ov-temp-meter"><span style="width:0%"></span></div>
+                  </div>
+                  <div class="health-metric">
+                    <div class="k">Cartão SD</div>
+                    <div class="v" id="ov-disk-free">-- GB</div>
+                    <div class="s mono" id="ov-disk-detail">de -- GB</div>
+                    <div class="meter ok" id="ov-disk-meter"><span style="width:0%"></span></div>
+                  </div>
+                </div>
+                <div class="service-list-inline" id="ov-services-inline"></div>
+              </div>
+            </section>
+
+            <section class="panel" aria-labelledby="sec-posture">
+              <div class="panel-head">
+                <h2 class="section-title" id="sec-posture">Score de postura</h2>
+                <button class="btn btn-sm" type="button" onclick="openPostureDetail()">Ver critérios</button>
+              </div>
+              <div class="panel-body">
+                <div class="posture-compact">
+                  <div>
+                    <div class="posture-num" id="ov-posture-score">--/100</div>
+                    <div class="cell-secondary" id="ov-posture-summary">Calculando critérios...</div>
+                  </div>
+                  <span class="badge badge-neutral" id="ov-posture-badge">--</span>
+                </div>
+                <div class="service-list-inline" id="ov-posture-brief-note" style="display:none;"></div>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <!-- ==================== 2. REDE LAN ==================== -->
+        <section class="view" id="view-lan" aria-labelledby="title-lan">
+          <header class="page-header">
+            <div>
+              <h1 class="page-title" id="title-lan">Rede LAN</h1>
+              <div class="page-meta">
+                <span id="lan-meta-count">0 dispositivos</span>
+                <span id="lan-meta-scan">Última varredura: --</span>
+              </div>
+            </div>
+            <div class="page-actions">
+              <button class="btn" type="button" id="btn-lan-identify" onclick="identifyLanNow()">Identificar aparelhos</button>
+              <button class="btn" type="button" id="btn-lan-purge-ghosts" onclick="purgeLanGhosts()" title="Remover registros desconhecidos offline há mais de 24h">🧹 Limpar fantasmas</button>
+              <button class="btn" type="button" id="btn-lan-wol-pc" onclick="sendWolDefault()">Ligar PC (WoL)</button>
+              <button class="btn btn-primary" type="button" onclick="scanLanNow()">Escanear rede</button>
+            </div>
+          </header>
+
+          <!-- ARP Spoofing / MITM Guard Bar -->
+          <section class="panel" aria-labelledby="sec-arp-guard">
+            <div class="panel-head">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <h2 class="section-title" id="sec-arp-guard">Defesa ARP / MITM (Roteador)</h2>
+                <span class="badge badge-neutral" id="arp-status-badge">Verificando</span>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <span class="mono cell-secondary" id="arp-gw-info">Gateway: --</span>
+                <button class="btn btn-sm btn-primary" type="button" id="btn-arp-approve" style="display:none;" onclick="approveGatewayMac()">Aprovar roteador atual</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Quarantine & Captive Warning Portal Panel -->
+          <section class="panel" aria-labelledby="sec-quarantine-panel">
+            <div class="panel-head">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <h2 class="section-title" id="sec-quarantine-panel">Quarentena &amp; Aviso no Navegador (Porta 80)</h2>
+                <span class="badge badge-neutral" id="quar-portal-badge">Verificando</span>
+                <span class="badge badge-neutral" id="quar-count-badge">0 em quarentena</span>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
+                  <input type="checkbox" id="quar-auto-hp" onchange="saveQuarantineConfig(true)" />
+                  <span>Auto-Quarentena Honeypot</span>
+                </label>
+                <a class="btn btn-sm" id="quar-preview-link" href="/quarentena?preview=1" target="_blank" rel="noopener">👁️ Ver tela de aviso</a>
+                <a class="btn btn-sm" id="quar-router-link" href="http://192.168.0.1" target="_blank" rel="noopener">Roteador (MAC)</a>
+              </div>
+            </div>
+            <div class="panel-body" style="padding-top:10px;">
+              <div class="inline-form" style="gap:8px;">
+                <input class="input" id="quar-msg-input" type="text" placeholder="Mensagem exibida no navegador do IP bloqueado..." aria-label="Mensagem de quarentena" />
+                <button class="btn btn-sm btn-primary" type="button" onclick="saveQuarantineConfig(false)">Salvar aviso</button>
+              </div>
+              <div class="cell-secondary" style="font-size:12px;margin-top:6px;">
+                Bloqueia o acesso ao Raspberry Pi (UFW) e redireciona o DNS (AdGuard) para esta tela de aviso + Portal Cativo. Para redirecionar o navegador de toda a casa, defina <strong class="mono">192.168.0.100</strong> como DNS primário no DHCP do roteador.
+              </div>
+            </div>
+          </section>
+
+          <!-- Home Vulnerability & Router UPnP Auditor Panel -->
+          <section class="panel" aria-labelledby="sec-vuln-audit">
+            <div class="panel-head">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <h2 class="section-title" id="sec-vuln-audit">Auditor de Vulnerabilidades (Roteador UPnP, PCs &amp; Câmeras)</h2>
+                <span class="badge badge-neutral" id="vuln-overall-badge">Não executado</span>
+                <span class="badge badge-neutral" id="vuln-score-badge">--/100</span>
+                <span class="badge badge-neutral" id="vuln-upnp-badge">UPnP: --</span>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <span class="cell-secondary" id="vuln-last-ts" style="font-size:12px;">Semanal automático (Dom 04h)</span>
+                <button class="btn btn-sm btn-primary" type="button" id="btn-run-vuln-audit" onclick="runHomeVulnAudit()">🔍 Auditar casa agora</button>
+              </div>
+            </div>
+            <div class="panel-body" id="vuln-audit-body" style="padding-top:10px;">
+              <div class="cell-secondary" style="font-size:12.5px;">Verifica se o roteador abriu portas externas via UPnP e audita PCs, câmeras IP (inclusive RTSP sem senha), Smart TVs e IoT contra portas críticas (Telnet, FTP, RDP, VNC, ADB).</div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2 class="section-title">Dispositivos observados na LAN</h2>
+            </div>
+            <div class="toolbar">
+              <div class="search-wrap">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input class="search-input" id="lan-search" type="search" placeholder="Buscar nome, tipo, marca, IP ou MAC..." oninput="renderLanTable()" aria-label="Buscar dispositivos na LAN" />
+              </div>
+              <div class="filter-group" id="lan-filters">
+                <button class="filter-btn active" type="button" onclick="setLanFilter('all', this)">Todos</button>
+                <button class="filter-btn" type="button" onclick="setLanFilter('amazon', this)">Alexa / Fire TV</button>
+                <button class="filter-btn" type="button" onclick="setLanFilter('smart_plug', this)">Smart / IoT</button>
+                <button class="filter-btn" type="button" onclick="setLanFilter('camera_ip', this)">Câmeras</button>
+                <button class="filter-btn" type="button" onclick="setLanFilter('phone', this)">Celulares</button>
+                <button class="filter-btn" type="button" onclick="setLanFilter('compute_media', this)">PC / TV / Games</button>
+                <button class="filter-btn" type="button" onclick="setLanFilter('untrusted', this)">Desconhecidos</button>
+                <button class="filter-btn" type="button" onclick="setLanFilter('watched', this)">Vigiados</button>
+                <button class="filter-btn" type="button" onclick="setLanFilter('quarantined', this)">🔒 Em quarentena</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Dispositivo / Tipo</th>
+                    <th>IP</th>
+                    <th class="col-hide-sm">MAC</th>
+                    <th class="col-hide-sm">Marca / Fabricante</th>
+                    <th>Confiança</th>
+                    <th class="num">Ações</th>
+                  </tr>
+                </thead>
+                <tbody id="lan-tbody">
+                  <tr><td colspan="6"><div class="state-box">Carregando dispositivos...</div></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+          <section class="panel">
+            <div class="panel-head">
+              <h2 class="section-title">Honeypot interno (armadilha de intrusão LAN)</h2>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <span class="badge badge-neutral" id="hp-status-badge">--</span>
+                <button class="btn btn-sm" type="button" onclick="testHoneypotNow()">Testar armadilha</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Hora</th>
+                    <th>IP origem</th>
+                    <th class="col-hide-sm">MAC / Fabricante</th>
+                    <th class="num">Porta</th>
+                    <th>Payload capturado</th>
+                  </tr>
+                </thead>
+                <tbody id="hp-tbody">
+                  <tr><td colspan="5"><div class="state-box">Nenhuma tentativa capturada nas portas iscas.</div></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </section>
+
+        <!-- ==================== 3. DNS ==================== -->
+        <section class="view" id="view-dns" aria-labelledby="title-dns">
+          <header class="page-header">
+            <div>
+              <h1 class="page-title" id="title-dns">DNS</h1>
+              <div class="page-meta">
+                <span class="badge badge-neutral" id="dns-status-badge">Carregando</span>
+                <span id="dns-meta-summary">AdGuard Home</span>
+              </div>
+            </div>
+            <div class="page-actions">
+              <button class="btn" type="button" onclick="diagnoseDnsFromTab()">Diagnosticar DNS</button>
+              <button class="btn btn-danger" type="button" onclick="confirmRestartAdguard(null)">Reiniciar AdGuard</button>
+              <a class="btn" id="dns-ext-link" href="#" target="_blank" rel="noopener">Abrir AdGuard</a>
+              <button class="btn" type="button" onclick="loadDns()">Atualizar</button>
+            </div>
+          </header>
+
+          <div class="status-strip">
+            <div class="strip-cell">
+              <span class="strip-label">Consultas registradas</span>
+              <span class="strip-value" id="dns-stat-total">0</span>
+            </div>
+            <div class="strip-cell">
+              <span class="strip-label">Consultas bloqueadas</span>
+              <span class="strip-value" id="dns-stat-blocked">0</span>
+            </div>
+            <div class="strip-cell">
+              <span class="strip-label">Taxa de bloqueio</span>
+              <span class="strip-value" id="dns-stat-rate">0%</span>
+            </div>
+            <div class="strip-cell">
+              <span class="strip-label">Domínios suspeitos</span>
+              <span class="strip-value" id="dns-stat-suspicious">0</span>
+            </div>
+          </div>
+
+          <!-- Quick AdGuard Blocked Services -->
+          <section class="panel" aria-labelledby="sec-dns-services">
+            <div class="panel-head">
+              <h2 class="section-title" id="sec-dns-services">Bloqueio rápido de serviços (AdGuard Home)</h2>
+              <span class="cell-secondary" id="dns-services-count">0 bloqueados</span>
+            </div>
+            <div class="panel-body">
+              <div class="service-toggle-grid" id="dns-services-grid">
+                <span class="cell-secondary">Carregando serviços...</span>
+              </div>
+              <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                <div id="dns-focus-status" class="cell-secondary">Modo Foco (temporizador): desativado</div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;" id="dns-focus-controls">
+                  <button class="btn btn-sm" type="button" onclick="startFocusTimer(30)">Foco 30 min</button>
+                  <button class="btn btn-sm" type="button" onclick="startFocusTimer(60)">Foco 1h</button>
+                  <button class="btn btn-sm" type="button" onclick="startFocusTimer(120)">Foco 2h</button>
+                  <button class="btn btn-sm btn-danger" type="button" id="btn-focus-cancel" style="display:none;" onclick="cancelFocusTimer()">Encerrar foco</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Behavioral DNS Anomalies (shown when observed) -->
+          <section class="panel" id="dns-anomalies-panel" style="display:none;" aria-labelledby="sec-dns-anom">
+            <div class="panel-head">
+              <h2 class="section-title" id="sec-dns-anom">Anomalias comportamentais de DNS por aparelho</h2>
+              <span class="badge badge-warn" id="dns-anom-count">0</span>
+            </div>
+            <div class="panel-body" id="dns-anomalies-body"></div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2 class="section-title">Consultas e bloqueios</h2>
+              <div class="inline-form">
+                <input class="input" id="dns-block-input" type="text" placeholder="dominio.exemplo.com" aria-label="Domínio para bloquear" style="width:220px;" onkeydown="if(event.key==='Enter') blockDomain()" />
+                <button class="btn btn-danger" type="button" onclick="blockDomain()">Bloquear domínio</button>
+              </div>
+            </div>
+            <div class="toolbar">
+              <div class="search-wrap">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input class="search-input" id="dns-search" type="search" placeholder="Filtrar domínio ou IP cliente..." oninput="renderDnsTable()" aria-label="Filtrar consultas DNS" />
+              </div>
+              <div class="filter-group" id="dns-filters">
+                <button class="filter-btn active" type="button" onclick="setDnsFilter('recent', this)">Consultas recentes</button>
+                <button class="filter-btn" type="button" onclick="setDnsFilter('suspicious', this)">Sinais suspeitos</button>
+                <button class="filter-btn" type="button" onclick="setDnsFilter('blocked', this)">Bloqueadas</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Domínio</th>
+                    <th class="col-hide-sm">Cliente</th>
+                    <th>Resultado / Sinal observado</th>
+                    <th class="num">Ação</th>
+                  </tr>
+                </thead>
+                <tbody id="dns-tbody">
+                  <tr><td colspan="4"><div class="state-box">Carregando consultas DNS...</div></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </section>
+
+        <!-- ==================== 4. RADAR WI-FI ==================== -->
+        <section class="view" id="view-wifi" aria-labelledby="title-wifi">
+          <header class="page-header">
+            <div>
+              <h1 class="page-title" id="title-wifi">Radar Wi-Fi</h1>
+              <div class="page-meta">
+                <span class="badge badge-neutral" id="wifi-mode-badge">Carregando</span>
+                <span class="mono" id="wifi-meta-info">Interface wlan1</span>
+              </div>
+            </div>
+            <div class="page-actions">
+              <button class="btn" type="button" onclick="loadWifi()">Atualizar</button>
+            </div>
+          </header>
+
+          <section class="panel" aria-labelledby="sec-wifi-inv">
+            <div class="panel-head">
+              <h2 class="section-title" id="sec-wifi-inv">Inventário de BSSIDs legítimos</h2>
+              <span class="cell-secondary" id="wifi-inv-count">0 cadastrados</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>SSID</th>
+                    <th>BSSID</th>
+                    <th>Ponto de acesso</th>
+                    <th>Banda</th>
+                    <th class="col-hide-sm">Segurança esperada</th>
+                    <th class="num">Ação</th>
+                  </tr>
+                </thead>
+                <tbody id="wifi-inv-tbody">
+                  <tr><td colspan="6"><div class="state-box">Nenhum BSSID cadastrado no inventário.</div></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2 class="section-title">Redes observadas pelo Radar Wi-Fi</h2>
+            </div>
+            <div class="toolbar">
+              <div class="search-wrap">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input class="search-input" id="wifi-search" type="search" placeholder="Buscar SSID, BSSID ou canal..." oninput="renderWifiTable()" aria-label="Buscar redes Wi-Fi" />
+              </div>
+              <div class="filter-group" id="wifi-filters">
+                <button class="filter-btn active" type="button" onclick="setWifiFilter('all', this)">Todas</button>
+                <button class="filter-btn" type="button" onclick="setWifiFilter('trusted', this)">Confiáveis</button>
+                <button class="filter-btn" type="button" onclick="setWifiFilter('24', this)">2.4 GHz</button>
+                <button class="filter-btn" type="button" onclick="setWifiFilter('5', this)">5 GHz</button>
+                <button class="filter-btn" type="button" onclick="setWifiFilter('insecure', this)">Abertas / WEP</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Rede (SSID)</th>
+                    <th class="col-hide-sm">BSSID</th>
+                    <th class="num">Canal</th>
+                    <th>Banda</th>
+                    <th class="num">Sinal</th>
+                    <th>Segurança</th>
+                    <th class="num">Ação</th>
+                  </tr>
+                </thead>
+                <tbody id="wifi-tbody">
+                  <tr><td colspan="7"><div class="state-box">Carregando redes Wi-Fi...</div></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </section>
+
+        <!-- ==================== 5. ARMAZENAMENTO ==================== -->
+        <section class="view" id="view-usb" aria-labelledby="title-usb">
+          <header class="page-header">
+            <div>
+              <h1 class="page-title" id="title-usb">Armazenamento</h1>
+              <div class="page-meta">
+                <span class="mono" id="usb-smb-meta">\\192.168.0.100\usb</span>
+              </div>
+            </div>
+            <div class="page-actions">
+              <button class="btn" type="button" id="btn-usb-rescan" onclick="rescanUsbNow()">Reescanear USB</button>
+              <button class="btn" type="button" onclick="copySmbPath()">Copiar caminho SMB</button>
+              <a class="btn btn-primary" id="usb-fb-link" href="#" target="_blank" rel="noopener">Abrir FileBrowser</a>
+            </div>
+          </header>
+
+          <div class="notice-banner" id="usb-power-warning" role="status"></div>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2 class="section-title">Unidades USB montadas</h2>
+              <span class="cell-secondary" id="usb-count-label">Verificando unidades...</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Unidade</th>
+                    <th class="col-hide-sm">Dispositivo / Sistema</th>
+                    <th class="num">Capacidade</th>
+                    <th>Estado</th>
+                    <th class="num">Ações</th>
+                  </tr>
+                </thead>
+                <tbody id="usb-tbody">
+                  <tr><td colspan="5"><div class="state-box">Carregando unidades...</div></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="panel" id="usb-unmounted-panel" style="display:none;">
+            <div class="panel-head">
+              <h2 class="section-title">Partições USB detectadas (não montadas)</h2>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Dispositivo</th>
+                    <th>Modelo / Rótulo</th>
+                    <th>Sistema</th>
+                    <th class="num">Tamanho</th>
+                    <th class="num">Ação</th>
+                  </tr>
+                </thead>
+                <tbody id="usb-unmounted-tbody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2 class="section-title">Backups automáticos (rotação de 7 dias)</h2>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <span class="cell-secondary" id="bak-target-label">--</span>
+                <button class="btn btn-sm btn-primary" type="button" id="btn-bak-now" onclick="runBackupNow()">Fazer backup agora</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Arquivo</th>
+                    <th>Local</th>
+                    <th class="num">Tamanho</th>
+                    <th class="num">Data</th>
+                    <th class="num">Ação</th>
+                  </tr>
+                </thead>
+                <tbody id="bak-tbody">
+                  <tr><td colspan="5"><div class="state-box">Carregando backups...</div></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2 class="section-title">Periféricos detectados no barramento USB</h2>
+              <span class="cell-secondary" id="usb-bus-count">0 dispositivo(s)</span>
+            </div>
+            <div class="panel-body" id="usb-bus-list">
+              <div class="cell-secondary">Carregando barramento USB...</div>
+            </div>
+          </section>
+        </section>
+
+        <!-- ==================== 5B. CÂMERAS IP (RTSP) ==================== -->
+        <section class="view" id="view-cameras" aria-labelledby="title-cameras">
+          <header class="page-header">
+            <div>
+              <h1 class="page-title" id="title-cameras">Câmeras IP</h1>
+              <div class="page-meta">
+                <span id="cam-meta-count">0 câmera(s)</span>
+                <span>Captura leve via RTSP em RAM (sem desgaste do SD)</span>
+              </div>
+            </div>
+            <div class="page-actions">
+              <button class="btn" type="button" onclick="refreshAllCameraFrames()">Atualizar fotos</button>
+              <button class="btn btn-primary" type="button" onclick="openCameraModal(null)">Adicionar câmera</button>
+            </div>
+          </header>
+
+          <section class="panel" id="cam-help-banner" style="display:none;">
+            <div class="panel-body" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+              <div>
+                <div class="cell-primary">Informe a senha RTSP para visualizar a imagem</div>
+                <div class="cell-secondary">No app <strong>Yoosee</strong>: Configurações da câmera → Configuração de Rede → <strong>RTSP</strong> (copie a senha RTSP e clique em <strong>Configurar</strong> abaixo).</div>
+              </div>
+            </div>
+          </section>
+
+          <div class="cam-grid" id="cameras-grid">
+            <div class="panel"><div class="panel-body"><div class="state-box">Carregando câmeras IP...</div></div></div>
+          </div>
+        </section>
+
+        <!-- ==================== 6. ANALISTA IA ==================== -->
+        <section class="view" id="view-ai" aria-labelledby="title-ai">
+          <header class="page-header">
+            <div class="ai-head-profile">
+              <img class="agent-avatar" src="/static/agent-avatar.jpg?v=6.1" alt="Agente Pi-Sentinel" />
+              <div>
+                <h1 class="page-title" id="title-ai">Analista IA</h1>
+                <div class="page-meta">
+                  <span class="badge badge-neutral" id="ai-provider-badge">Verificando</span>
+                  <span class="mono" id="ai-model-meta">--</span>
+                </div>
+              </div>
+            </div>
+            <div class="page-actions">
+              <button class="btn btn-primary" type="button" id="btn-ai-briefing" onclick="runBriefingInAiView()">Gerar briefing</button>
+              <button class="btn" type="button" onclick="clearAiHistory()">Limpar histórico</button>
+            </div>
+          </header>
+
+          <div class="ai-layout">
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="section-title">Análise e histórico</h2>
+              </div>
+              <div class="ai-presets">
+                <button class="filter-btn" type="button" onclick="askPreset('Resuma o que mudou nas últimas 24h na LAN, DNS e Wi-Fi com base nas evidências atuais.')">Resumo das últimas 24h</button>
+                <button class="filter-btn" type="button" onclick="askPreset('Revise os dispositivos desconhecidos ou IoT detectados na LAN e indique o que verificar.')">Revisar dispositivos LAN</button>
+                <button class="filter-btn" type="button" onclick="askPreset('Analise os canais Wi-Fi observados em 2.4 GHz e 5 GHz e indique os menos congestionados.')">Analisar canais Wi-Fi</button>
+              </div>
+              <div class="ai-history" id="ai-history"></div>
+              <div class="ai-composer">
+                <input class="input" id="ai-prompt-input" type="text" placeholder="Pergunte sobre dispositivos, DNS, Wi-Fi ou alertas observados..." onkeydown="if(event.key==='Enter') sendAiQuestion()" aria-label="Pergunta para o Analista IA" />
+                <button class="btn btn-primary" type="button" id="btn-ai-send" onclick="sendAiQuestion()">Enviar</button>
+              </div>
+            </section>
+
+            <section class="panel" aria-labelledby="sec-ai-evidence">
+              <div class="panel-head">
+                <h2 class="section-title" id="sec-ai-evidence">Evidências observadas</h2>
+                <button class="btn btn-sm" type="button" onclick="loadAiEvidence()">Atualizar</button>
+              </div>
+              <div class="panel-body" id="ai-evidence-box">
+                <div class="state-box">Carregando dados observados...</div>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <!-- ==================== 7. CONFIGURAÇÕES ==================== -->
+        <section class="view" id="view-settings" aria-labelledby="title-settings">
+          <header class="page-header">
+            <div>
+              <h1 class="page-title" id="title-settings">Configurações</h1>
+              <div class="page-meta">
+                <span>Parâmetros salvos no Raspberry Pi</span>
+              </div>
+            </div>
+            <div class="page-actions">
+              <button class="btn btn-primary" type="button" onclick="saveSettings()">Salvar alterações</button>
+            </div>
+          </header>
+
+          <div class="settings-grid">
+            <!-- Group 1: AI / Gemini -->
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="section-title">Analista IA (Gemini e provedores)</h2>
+                <button class="btn btn-sm" type="button" onclick="testAiConnection()">Testar conexão</button>
+              </div>
+              <div class="panel-body">
+                <div class="field-grid">
+                  <div class="field">
+                    <label for="cfg-ai_provider">Provedor</label>
+                    <select class="select" id="cfg-ai_provider" onchange="onProviderChange()">
+                      <option value="gemini">Google Gemini</option>
+                      <option value="groq">Groq</option>
+                      <option value="openai">OpenAI</option>
+                      <option value="ollama">Ollama (rede local)</option>
+                      <option value="none">Desativado</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="cfg-ai_model">Modelo</label>
+                    <input class="input" id="cfg-ai_model" type="text" placeholder="gemini-3.5-flash-lite" />
+                  </div>
+                  <div class="field full">
+                    <label for="cfg-ai_api_key">Chave de API</label>
+                    <input class="input" id="cfg-ai_api_key" type="password" placeholder="Informe a chave de API" />
+                    <span class="field-hint">Armazenada em arquivo restrito no Raspberry Pi (permissão 600).</span>
+                  </div>
+                  <div class="field full" id="cfg-ollama-wrap" style="display:none;">
+                    <label for="cfg-ollama_url">Endereço do Ollama</label>
+                    <input class="input" id="cfg-ollama_url" type="url" placeholder="http://192.168.0.100:11434" />
+                  </div>
+                </div>
+                <div id="cfg-ai-test-out" style="display:none;margin-top:12px;"></div>
+              </div>
+            </section>
+
+            <!-- Group 2: Telegram & Daily Report -->
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="section-title">Telegram e relatório diário</h2>
+                <div style="display:flex;gap:6px;">
+                  <button class="btn btn-sm" type="button" id="btn-tg-test" onclick="testTelegram()">Enviar teste</button>
+                  <button class="btn btn-sm" type="button" id="btn-daily-now" onclick="runDailyReportNow()">Gerar agora</button>
+                </div>
+              </div>
+              <div class="panel-body">
+                <div class="field-grid">
+                  <div class="field full">
+                    <label for="cfg-telegram_bot_token">Token do bot</label>
+                    <input class="input" id="cfg-telegram_bot_token" type="password" placeholder="Token gerado no BotFather" />
+                  </div>
+                  <div class="field full">
+                    <label for="cfg-telegram_chat_id">Chat ID</label>
+                    <input class="input" id="cfg-telegram_chat_id" type="text" placeholder="Identificador numérico do chat" />
+                  </div>
+                  <div class="field">
+                    <label for="cfg-daily_report_enabled">Relatório diário automático</label>
+                    <select class="select" id="cfg-daily_report_enabled">
+                      <option value="true">Ativado</option>
+                      <option value="false">Desativado</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="cfg-daily_report_time">Horário do relatório</label>
+                    <input class="input mono" id="cfg-daily_report_time" type="text" placeholder="09:00" />
+                  </div>
+                  <div class="field full">
+                    <label for="cfg-telegram_bot_interactive">Bot interativo (comandos e botões no Telegram)</label>
+                    <select class="select" id="cfg-telegram_bot_interactive">
+                      <option value="true">Ativado (/status, /rede, /briefing, /bloquear, /ligarpc, /backup)</option>
+                      <option value="false">Desativado (somente envio de alertas)</option>
+                    </select>
+                    <span class="field-hint" id="cfg-tg-bot-status">Verificando estado do bot interativo...</span>
+                  </div>
+                </div>
+                <div id="cfg-tg-test-out" style="display:none;margin-top:12px;"></div>
+              </div>
+            </section>
+
+            <!-- Group 7: Wake-on-LAN & Hardware/ARP Thresholds -->
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="section-title">Wake-on-LAN e alertas de hardware</h2>
+                <button class="btn btn-sm" type="button" onclick="sendWolDefault()">Testar Wake-on-LAN</button>
+              </div>
+              <div class="panel-body">
+                <div class="field-grid">
+                  <div class="field">
+                    <label for="cfg-wol_default_name">Nome do PC padrão</label>
+                    <input class="input" id="cfg-wol_default_name" type="text" placeholder="MeuPC-Gigabit" />
+                  </div>
+                  <div class="field">
+                    <label for="cfg-wol_default_mac">MAC do PC (Wake-on-LAN)</label>
+                    <input class="input mono" id="cfg-wol_default_mac" type="text" placeholder="00:11:22:33:44:55" />
+                  </div>
+                  <div class="field">
+                    <label for="cfg-temp_alert_c">Alerta de temperatura (°C)</label>
+                    <input class="input" id="cfg-temp_alert_c" type="number" min="60" max="85" />
+                  </div>
+                  <div class="field">
+                    <label for="cfg-disk_alert_pct">Alerta de disco/USB cheio (%)</label>
+                    <input class="input" id="cfg-disk_alert_pct" type="number" min="60" max="98" />
+                  </div>
+                  <div class="field">
+                    <label for="cfg-speedtest_auto_enabled">Teste de velocidade automático (2x/dia)</label>
+                    <select class="select" id="cfg-speedtest_auto_enabled">
+                      <option value="true">Ativado (08:30 e 20:30)</option>
+                      <option value="false">Desativado (somente manual)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="cfg-speedtest_min_dl_mbps">Alerta se Download ficar abaixo de (Mbps)</label>
+                    <input class="input" id="cfg-speedtest_min_dl_mbps" type="number" min="0" max="1000" step="10" placeholder="Ex.: 250 (0 = sem alerta)" />
+                  </div>
+                  <div class="field full">
+                    <label for="cfg-arp_guard_enabled">Defesa ativa ARP / MITM na LAN</label>
+                    <select class="select" id="cfg-arp_guard_enabled">
+                      <option value="true">Ativado (alerta mudança de MAC do roteador e conflito ARP)</option>
+                      <option value="false">Desativado</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- Group 8: Pi Hardening & Updates -->
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="section-title">Endurecimento do Pi e atualizações</h2>
+                <button class="btn btn-sm" type="button" id="btn-chk-updates" onclick="loadSystemSecurity(true)">Verificar agora</button>
+              </div>
+              <div class="panel-body" id="cfg-sec-updates-box">
+                <div class="cell-secondary">Carregando auditoria de segurança e atualizações...</div>
+              </div>
+            </section>
+
+            <!-- Group 8B: Alexa Voice Integration -->
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="section-title">Voz nas Alexas (Amazon Echo)</h2>
+                <span class="badge badge-neutral" id="cfg-alexa-badge">Não configurado</span>
+              </div>
+              <div class="panel-body">
+                <div class="field-grid">
+                  <div class="field">
+                    <label for="cfg-alexa_enabled">Integração de voz</label>
+                    <select class="select" id="cfg-alexa_enabled">
+                      <option value="true">Ativada</option>
+                      <option value="false">Desativada</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="cfg-alexa_provider">Modo de envio</label>
+                    <select class="select" id="cfg-alexa_provider" onchange="onAlexaProviderChange()">
+                      <option value="voicemonkey">Voice Monkey (Skill Alexa — Recomendado)</option>
+                      <option value="webhook">Webhook personalizado (URL)</option>
+                    </select>
+                  </div>
+                  <div class="field" id="cfg-alexa-vm-tok-wrap">
+                    <label for="cfg-alexa_token">Token Voice Monkey</label>
+                    <input class="input" id="cfg-alexa_token" type="password" placeholder="Token da API v2 (voicemonkey.io)" />
+                  </div>
+                  <div class="field" id="cfg-alexa-vm-dev-wrap">
+                    <label for="cfg-alexa_device">Device ID(s) Voice Monkey</label>
+                    <input class="input mono" id="cfg-alexa_device" type="text" placeholder="Ex.: sala ou sala,quarto" />
+                  </div>
+                  <div class="field full" id="cfg-alexa-wh-wrap" style="display:none;">
+                    <label for="cfg-alexa_webhook_url">URL do Webhook (aceita {text})</label>
+                    <input class="input mono" id="cfg-alexa_webhook_url" type="url" placeholder="https://seu-webhook/?msg={text}" />
+                  </div>
+                  <div class="field">
+                    <label for="cfg-alexa_speak_alerts">Falar alertas críticos automaticamente</label>
+                    <select class="select" id="cfg-alexa_speak_alerts">
+                      <option value="true">Sim (respeita silêncio noturno)</option>
+                      <option value="false">Não (somente sob comando)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>Horário de silêncio noturno</label>
+                    <div class="inline-form">
+                      <input class="input mono" id="cfg-alexa_quiet_start" type="text" placeholder="23:00" style="width:90px;" />
+                      <span class="cell-secondary">até</span>
+                      <input class="input mono" id="cfg-alexa_quiet_end" type="text" placeholder="07:30" style="width:90px;" />
+                    </div>
+                  </div>
+                  <div class="field full">
+                    <label for="alexa-speak-input">Falar agora nas Alexas (teste ou aviso manual)</label>
+                    <div class="inline-form">
+                      <input class="input" id="alexa-speak-input" type="text" placeholder="Ex.: Pi-Sentinel online. Rede protegida." onkeydown="if(event.key==='Enter') speakAlexaNow()" />
+                      <button class="btn btn-primary btn-sm" type="button" id="btn-alexa-speak" onclick="speakAlexaNow()">Falar agora</button>
+                    </div>
+                    <span class="field-hint">Como ativar grátis: 1) Crie conta em voicemonkey.io e habilite a skill Voice Monkey na Alexa → 2) Crie um dispositivo e cole Token + Device ID acima → 3) Salve e teste (também funciona via /falar no Telegram).</span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- Group 5: Tailscale VPN (Remote Access) -->
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="section-title">Acesso remoto (Tailscale VPN)</h2>
+                <button class="btn btn-sm btn-primary" type="button" id="btn-ts-login" onclick="startTailscaleLogin()">Gerar link de login</button>
+              </div>
+              <div class="panel-body">
+                <div id="cfg-ts-box" class="cell-secondary">Verificando Tailscale...</div>
+              </div>
+            </section>
+
+            <!-- Group 6: Panel Auth, Desk Link & Honeypot -->
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="section-title">Segurança do painel e Honeypot</h2>
+              </div>
+              <div class="panel-body">
+                <div class="field-grid">
+                  <div class="field">
+                    <label for="cfg-auth_enabled">Exigir login no painel (:8000)</label>
+                    <select class="select" id="cfg-auth_enabled">
+                      <option value="true">Ativado</option>
+                      <option value="false">Desativado</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="cfg-honeypot_enabled">Honeypot LAN (2222, 2323, 8088)</label>
+                    <select class="select" id="cfg-honeypot_enabled">
+                      <option value="true">Ativado</option>
+                      <option value="false">Desativado</option>
+                    </select>
+                  </div>
+                  <div class="field full">
+                    <label>Link direto da Tela de mesa (LG antigo)</label>
+                    <div class="inline-form">
+                      <input class="input mono" id="cfg-desk-url" type="text" readonly />
+                      <button class="btn btn-sm" type="button" onclick="copyDeskUrl()">Copiar</button>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="pw-cur">Alterar senha — Atual</label>
+                    <input class="input" id="pw-cur" type="password" placeholder="Senha atual" />
+                  </div>
+                  <div class="field">
+                    <label for="pw-new">Nova senha</label>
+                    <div class="inline-form">
+                      <input class="input" id="pw-new" type="password" placeholder="Mínimo 6 caracteres" />
+                      <button class="btn btn-sm" type="button" onclick="changePanelPassword()">Alterar</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- Group 3: AdGuard Home -->
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="section-title">AdGuard Home (DNS)</h2>
+              </div>
+              <div class="panel-body">
+                <div class="field-grid">
+                  <div class="field">
+                    <label for="cfg-adguard_user">Usuário</label>
+                    <input class="input" id="cfg-adguard_user" type="text" />
+                  </div>
+                  <div class="field">
+                    <label for="cfg-adguard_pass">Senha</label>
+                    <input class="input" id="cfg-adguard_pass" type="password" />
+                  </div>
+                  <div class="field full">
+                    <label for="cfg-adguard_url">Endereço interno da API</label>
+                    <input class="input mono" id="cfg-adguard_url" type="text" />
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- Group 4: Radar Wi-Fi -->
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="section-title">Radar Wi-Fi (WIDS)</h2>
+              </div>
+              <div class="panel-body">
+                <div class="field-grid">
+                  <div class="field">
+                    <label for="cfg-wifi_interface">Interface monitorada</label>
+                    <input class="input mono" id="cfg-wifi_interface" type="text" />
+                  </div>
+                  <div class="field">
+                    <label for="cfg-deauth_threshold">Limiar de Deauth (frames / 10s)</label>
+                    <input class="input" id="cfg-deauth_threshold" type="number" min="5" max="200" />
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- Group 9: Official Authorship & About -->
+            <section class="panel" style="grid-column: 1 / -1;">
+              <div class="panel-head">
+                <h2 class="section-title">Sobre o Pi-Sentinel</h2>
+                <span class="badge badge-neutral mono">v9.0</span>
+              </div>
+              <div class="panel-body">
+                <div class="about-card">
+                  <img class="agent-avatar-lg" src="/static/agent-avatar.jpg?v=6.1" alt="Agente Pi-Sentinel" />
+                  <div class="about-info">
+                    <img class="about-logo" src="/static/logo.png?v=5.1" alt="Pi-Sentinel" />
+                    <div class="cell-primary">Sentinela de Rede Local, Radar Wi-Fi Passivo, DNS, NAS USB e Analista IA</div>
+                    <div class="cell-secondary">Desenvolvido por <strong>Roberto Felix Vieira</strong></div>
+                    <div class="cell-secondary">Pi-Sentinel • Open Source</div>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Event / Entity Detail Side Panel (Desktop Drawer / Mobile Full Screen) -->
+  <div class="drawer-backdrop" id="drawer-backdrop" onclick="closeDetail()"></div>
+  <aside class="detail-drawer" id="detail-drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+    <div class="drawer-header">
+      <button class="drawer-back-btn" type="button" onclick="closeDetail()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><polyline points="15 18 9 12 15 6"/></svg>
+        <span>Voltar</span>
+      </button>
+      <h2 class="section-title" id="drawer-title" style="margin:0;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Detalhes</h2>
+      <button class="btn btn-sm drawer-close-desktop" type="button" onclick="closeDetail()" aria-label="Fechar painel">Fechar</button>
+    </div>
+    <div class="drawer-body" id="drawer-body"></div>
+  </aside>
+
+  <!-- Confirmation Dialog -->
+  <div class="modal-backdrop" id="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-box">
+      <h3 id="modal-title">Confirmar ação</h3>
+      <p id="modal-body"></p>
+      <div id="modal-extra"></div>
+      <div class="modal-actions">
+        <button class="btn" type="button" onclick="closeModal()">Cancelar</button>
+        <button class="btn btn-primary" type="button" id="modal-confirm-btn">Confirmar</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+
+  <script src="/static/app.js?v=9.4"></script>
+  <script src="/static/avatar-agent.js?v=2.1"></script>
+</body>
+</html>

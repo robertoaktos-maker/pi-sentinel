@@ -1,0 +1,26 @@
+{
+  "name": "Pi-Sentinel — Monitoramento de Rede",
+  "short_name": "Pi-Sentinel",
+  "description": "Sentinela de Rede Local, Radar Wi-Fi, DNS, NAS USB e Analista IA — Desenvolvido por Roberto Felix Vieira.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#F5F8FF",
+  "theme_color": "#2454E6",
+  "lang": "pt-BR",
+  "icons": [
+    {
+      "src": "/static/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/static/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

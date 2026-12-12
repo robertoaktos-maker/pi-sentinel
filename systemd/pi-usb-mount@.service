@@ -1,0 +1,10 @@
+[Unit]
+Description=Pi-Sentinel USB Automount for /dev/%i
+BindsTo=dev-%i.device
+After=dev-%i.device local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/pi-usb-mount.sh add %i
+ExecStop=/usr/local/bin/pi-usb-mount.sh remove %i

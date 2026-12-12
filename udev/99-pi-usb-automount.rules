@@ -1,0 +1,4 @@
+# Pi-Sentinel USB Plug-and-Play Automount udev rules (matches USB sticks & USB-SATA HDD enclosures)
+ACTION=="add", SUBSYSTEM=="block", SUBSYSTEMS=="usb", KERNEL=="sd[a-z][0-9]*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="pi-usb-mount@%k.service"
+ACTION=="add", SUBSYSTEM=="block", SUBSYSTEMS=="usb", KERNEL=="sd[a-z]", ENV{ID_FS_USAGE}=="filesystem", TAG+="systemd", ENV{SYSTEMD_WANTS}+="pi-usb-mount@%k.service"
+ACTION=="remove", SUBSYSTEM=="block", KERNEL=="sd[a-z]*", RUN+="/bin/systemctl stop --no-block pi-usb-mount@%k.service"

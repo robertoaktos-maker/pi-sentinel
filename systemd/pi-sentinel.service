@@ -1,0 +1,19 @@
+[Unit]
+Description=Pi-Sentinel (LAN Defense, Passive Wi-Fi WIDS, AI Analyst & USB Dashboard)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/pi-sentinel
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PI_SENTINEL_DIR=/opt/pi-sentinel
+Environment=USB_MOUNT_ROOT=/srv/usb
+ExecStart=/opt/pi-sentinel/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000 --log-level warning
+Restart=always
+RestartSec=4
+MemoryMax=220M
+
+[Install]
+WantedBy=multi-user.target

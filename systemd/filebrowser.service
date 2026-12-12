@@ -1,0 +1,16 @@
+[Unit]
+Description=FileBrowser Web NAS (/srv/usb over HTTP)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=vision
+Group=vision
+ExecStart=/usr/local/bin/filebrowser -a 0.0.0.0 -p 8080 -r /srv/usb -d /opt/pi-sentinel/data/filebrowser.db
+Restart=always
+RestartSec=4
+MemoryMax=96M
+
+[Install]
+WantedBy=multi-user.target
