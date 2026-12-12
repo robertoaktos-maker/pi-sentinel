@@ -191,6 +191,7 @@ def init_db() -> None:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL,
                 ip TEXT NOT NULL,
+                mac TEXT DEFAULT '',
                 port INTEGER DEFAULT 554,
                 rtsp_path TEXT DEFAULT '/onvif1',
                 username TEXT DEFAULT 'admin',
@@ -204,6 +205,9 @@ def init_db() -> None:
         existing_cols = {
             r["name"] for r in conn.execute("PRAGMA table_info(timeline_events)").fetchall()
         }
+        cam_cols = {r["name"] for r in conn.execute("PRAGMA table_info(cameras)").fetchall()}
+        if "mac" not in cam_cols:
+            conn.execute("ALTER TABLE cameras ADD COLUMN mac TEXT DEFAULT ''")
         migrations = [
             ("sensor", "TEXT DEFAULT ''"),
             ("category", "TEXT DEFAULT 'inventario'"),
@@ -1079,11 +1083,69 @@ def upsert_camera(
                 (name.strip(), ip.strip(), int(port), path_clean, username.strip(), final_pw, 1 if enabled else 0, notes.strip()),
             )
             cid = int(cur.lastrowid)
+        # auto-link camera mac if missing
         row = conn.execute("SELECT * FROM cameras WHERE id = ?", (cid,)).fetchone()
+        if row and not (row["mac"] or "").strip():
+            lan_row = conn.execute(
+                "SELECT mac FROM lan_devices WHERE ip = ? ORDER BY last_seen DESC LIMIT 1",
+                (ip.strip(),),
+            ).fetchone()
+            if lan_row and lan_row["mac"]:
+                conn.execute("UPDATE cameras SET mac = ? WHERE id = ?", (lan_row["mac"].strip().lower(), cid))
+                row = conn.execute("SELECT * FROM cameras WHERE id = ?", (cid,)).fetchone()
         d = dict(row)
         d["has_password"] = bool(d.get("password"))
         d["password"] = "••••••••" if d.get("password") else ""
         return d
+
+
+def update_camera_network_info(
+    cam_id: int,
+    ip: str | None = None,
+    mac: str | None = None,
+    update_name_ip: bool = True,
+) -> dict[str, Any] | None:
+    """Persist updated camera IP/MAC (e.g., after DHCP IP change detected by MAC)."""
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM cameras WHERE id = ?", (cam_id,)).fetchone()
+        if not row:
+            return None
+        old_ip = (row["ip"] or "").strip()
+        new_ip = (ip or old_ip).strip()
+        new_mac = (mac if mac is not None else (row["mac"] or "")).strip().lower()
+        new_name = row["name"] or ""
+        if update_name_ip and old_ip and new_ip and old_ip != new_ip and f"({old_ip})" in new_name:
+            new_name = new_name.replace(f"({old_ip})", f"({new_ip})")
+        conn.execute(
+            "UPDATE cameras SET name = ?, ip = ?, mac = ? WHERE id = ?",
+            (new_name, new_ip, new_mac, cam_id),
+        )
+        updated = conn.execute("SELECT * FROM cameras WHERE id = ?", (cam_id,)).fetchone()
+        return dict(updated) if updated else None
+
+
+def find_lan_mac_for_ip(ip: str) -> str:
+    ip_clean = (ip or "").strip()
+    if not ip_clean:
+        return ""
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT mac FROM lan_devices WHERE ip = ? ORDER BY last_seen DESC LIMIT 1",
+            (ip_clean,),
+        ).fetchone()
+        return (row["mac"] or "").strip().lower() if row else ""
+
+
+def find_lan_ip_for_mac(mac: str) -> str:
+    mac_clean = (mac or "").strip().lower()
+    if not mac_clean:
+        return ""
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT ip FROM lan_devices WHERE LOWER(mac) = ? ORDER BY last_seen DESC LIMIT 1",
+            (mac_clean,),
+        ).fetchone()
+        return (row["ip"] or "").strip() if row else ""
 
 
 def delete_camera(cam_id: int) -> None:

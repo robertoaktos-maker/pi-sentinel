@@ -48,7 +48,7 @@ from .auth import (
     verify_session_token,
 )
 from .backup_manager import create_backup, list_backups, resolve_backup_file_for_download
-from .cameras_manager import capture_snapshot, probe_camera_rtsp_port
+from .cameras_manager import capture_snapshot, probe_camera_rtsp_port, sync_camera_ip_by_mac
 from .config import load_settings, redacted_settings, save_settings
 from .device_classifier import TYPE_LABELS, classify_all_lan_devices
 from .diagnostics import (
@@ -974,9 +974,12 @@ class CameraUpsertReq(BaseModel):
 @app.get("/api/cameras")
 def api_cameras_list():
     cams = db.list_cameras(include_password=False)
+    synced: list[dict[str, Any]] = []
     for c in cams:
-        c["rtsp_reachable"] = probe_camera_rtsp_port(c["ip"], c.get("port", 554), timeout=1.0)
-    return {"cameras": cams}
+        c2, ok = sync_camera_ip_by_mac(c, timeout=1.0)
+        c2["rtsp_reachable"] = ok
+        synced.append(c2)
+    return {"cameras": synced}
 
 
 @app.post("/api/cameras")
