@@ -63,6 +63,7 @@ from .health_guard import SystemHealthAndSecurityGuard
 from .honeypot import LanHoneypot
 from .quarantine import DEFAULT_QUARANTINE_MSG, QuarantineManager, deep_xray_device
 from .vuln_auditor import VulnerabilityAuditor
+from .ai_actions import execute_ai_command, run_auto_heal
 from .lan_watcher import LanAndDnsWatcher
 from .port_auditor import audit_lan_host
 from .report_builder import build_printable_report_html
@@ -337,7 +338,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Pi-Sentinel",
     version="9.0.0",
-    description="Sentinela de Rede Local, Radar Wi-Fi Passivo, DNS, NAS USB, Câmeras IP, Alexa e Analista IA — Desenvolvido por Roberto Felix Vieira.",
+    description="Sentinela de Rede Local, Radar Wi-Fi Passivo, DNS, NAS USB, Câmeras IP, Alexa e Analista IA — Desenvolvido por Roberto Felix Vieira .",
     contact={"name": "Roberto Felix Vieira"},
     lifespan=lifespan,
 )
@@ -1222,6 +1223,35 @@ class PurgeGhostsReq(BaseModel):
 
 class XRayReq(BaseModel):
     explain: bool = False
+
+
+class AiExecuteReq(BaseModel):
+    command: str
+
+
+def _ai_action_ctx() -> dict[str, Any]:
+    return {
+        "quarantine_manager": quarantine_manager,
+        "lan_watcher": lan_watcher,
+        "vuln_auditor": vuln_auditor,
+        "internet_quality": internet_quality,
+        "focus_manager": focus_manager,
+        "service_monitor": service_monitor,
+    }
+
+
+@app.post("/api/actions/auto-heal")
+def api_actions_auto_heal():
+    return run_auto_heal(_ai_action_ctx())
+
+
+@app.post("/api/ai/execute")
+def api_ai_execute(body: AiExecuteReq, request: Request):
+    requester_ip = request.client.host if request.client else ""
+    res = execute_ai_command(body.command, _ai_action_ctx(), requester_ip=requester_ip)
+    if not res.get("ok") and not res.get("results"):
+        raise HTTPException(status_code=400, detail=res.get("error") or res.get("reply") or "Falha ao executar ação.")
+    return res
 
 
 @app.get("/api/security/vuln-audit")

@@ -215,7 +215,7 @@
             <button class="sa-btn" type="button" id="sa-btn-speed">Testar velocidade</button>
             <button class="sa-btn" type="button" id="sa-btn-ask">Perguntar IA</button>
             <button class="sa-btn" type="button" id="sa-btn-read-ai" style="display:none;">Ver análise</button>
-            <button class="sa-btn" type="button" id="sa-btn-demo" title="Testar todas as 7 poses animadas">Reações</button>
+            <button class="sa-btn sa-btn-ai-act" type="button" id="sa-btn-actions" title="Executar ações reais com IA: corrigir erros, bloquear IP, auditar rede">⚡ Ações IA</button>
             <button class="sa-btn" type="button" id="sa-btn-voice" title="Ativar/desativar voz do avatar">🔊 Voz</button>
             <button class="sa-btn" type="button" id="sa-btn-fs" title="Alternar modo tela cheia">⛶ Tela cheia</button>
           </div>
@@ -241,6 +241,7 @@
           </div>
           <div id="sa-dock-text">Monitorando sua rede em tempo real.</div>
           <div class="sa-dock-bubble-actions">
+            <button class="sa-btn sa-btn-ai-act" type="button" id="sa-dock-actions">⚡ Ações IA</button>
             <button class="sa-btn sa-btn-accent" type="button" id="sa-dock-briefing">Briefing IA</button>
             <button class="sa-btn" type="button" id="sa-dock-speed">Velocidade</button>
             <button class="sa-btn" type="button" id="sa-dock-home">Visão geral</button>
@@ -294,7 +295,8 @@
       if (typeof window.openCachedBriefing === "function") window.openCachedBriefing();
       else if (typeof window.navigate === "function") window.navigate("ai");
     });
-    bind("sa-btn-demo", () => toggleDemo());
+    bind("sa-btn-actions", () => openActionsHub());
+    bind("sa-dock-actions", () => { setDockBubble(false); openActionsHub(); });
     bind("sa-btn-voice", () => toggleVoice());
     bind("sa-btn-fs", () => toggleFullscreen());
 
@@ -432,8 +434,27 @@
       speakText(typeof o.speak === "string" ? o.speak : `${currentHeadline}. ${currentText}`);
     }
 
-    if (o.notifyDock && dock && !dock.classList.contains("hidden")) {
-      setDockBubble(true, o.dockMs || 7000);
+    const actImg = document.getElementById("sa-act-avatar-img");
+    if (actImg) actImg.src = info.img;
+    const actModal = document.getElementById("sa-act-modal-box");
+    if (actModal) actModal.setAttribute("data-state", key);
+
+    if (o.notifyDock && dock) {
+      const stageEl = document.getElementById("sentinel-avatar-stage");
+      const stageRect = stageEl ? stageEl.getBoundingClientRect() : null;
+      const stageVisible = Boolean(
+        stageEl &&
+        document.getElementById("view-overview")?.classList.contains("active") &&
+        stageRect &&
+        stageRect.bottom > 80 &&
+        stageRect.top < window.innerHeight - 60
+      );
+      if (!stageVisible) {
+        dock.classList.remove("hidden");
+        const dockBtn = document.getElementById("sa-dock-btn");
+        if (dockBtn) triggerTapAnim(dockBtn);
+        setDockBubble(true, o.dockMs || 8500);
+      }
     }
   }
 
@@ -688,6 +709,239 @@
     if (isOverview) setDockBubble(false);
   }
 
+  function ensureActionsModal() {
+    if (document.getElementById("sa-actions-backdrop")) return;
+    const html = `
+      <div class="sa-act-backdrop" id="sa-actions-backdrop" role="dialog" aria-modal="true" aria-label="Central de Ações IA">
+        <div class="sa-act-modal" id="sa-act-modal-box" data-state="idle">
+          <div class="sa-act-head">
+            <div class="sa-act-avatar">
+              <img id="sa-act-avatar-img" src="${STATES.idle.img}" alt="Avatar Pi-Sentinel" />
+            </div>
+            <div>
+              <div class="sa-act-title">⚡ Central de Ações IA — Pi-Sentinel</div>
+              <div class="sa-act-sub" id="sa-act-status">Solicite uma ação real em português ou escolha um comando rápido abaixo.</div>
+            </div>
+            <button type="button" class="sa-act-close" id="sa-act-close" aria-label="Fechar">✕</button>
+          </div>
+
+          <form class="sa-act-form" id="sa-act-form">
+            <input class="sa-act-input" id="sa-act-input" type="text" placeholder="Ex.: corrigir erros | bloquear ip 192.168.0.25 | liberar todos | bloquear tiktok.com" autocomplete="off" />
+            <button class="sa-act-run-btn" id="sa-act-submit" type="submit">⚡ Executar</button>
+          </form>
+
+          <div class="sa-act-grid">
+            <button type="button" class="sa-act-chip heal" data-cmd="corrigir erros">🛠️ Corrigir erros (Auto-Reparo)</button>
+            <button type="button" class="sa-act-chip danger" id="sa-act-toggle-ipbox">🔒 Bloquear IP (Quarentena)</button>
+            <button type="button" class="sa-act-chip" data-cmd="liberar todos">✅ Liberar Quarentena</button>
+            <button type="button" class="sa-act-chip" data-cmd="auditar vulnerabilidades">🔍 Auditar Casa (UPnP)</button>
+            <button type="button" class="sa-act-chip" data-cmd="escanear rede">📡 Escanear Rede LAN</button>
+            <button type="button" class="sa-act-chip" data-cmd="testar velocidade">⚡ Speedtest Gigabit</button>
+            <button type="button" class="sa-act-chip" data-cmd="limpar fantasmas">🧹 Limpar Fantasmas</button>
+            <button type="button" class="sa-act-chip" data-cmd="fazer backup">💾 Backup Agora</button>
+            <button type="button" class="sa-act-chip" data-cmd="ligar pc">💻 Ligar PC (WoL)</button>
+          </div>
+
+          <div class="sa-act-ip-box" id="sa-act-ip-box">
+            <div style="font-size:12.5px;font-weight:700;color:#fca5a5;margin-bottom:6px;">Selecione um dispositivo ou digite o IP para colocar em Quarentena (UFW + Portal de Aviso):</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <select class="sa-act-input" id="sa-act-ip-select" style="flex:1;min-width:190px;">
+                <option value="">Carregando dispositivos LAN...</option>
+              </select>
+              <input class="sa-act-input" id="sa-act-ip-custom" type="text" placeholder="ou IP (ex.: 192.168.0.25)" style="width:170px;flex:0 1 170px;" />
+              <button type="button" class="sa-act-run-btn" id="sa-act-ip-go" style="background:linear-gradient(135deg,#ef4444,#f97316);color:#fff;">🔒 Bloquear</button>
+            </div>
+          </div>
+
+          <div class="sa-act-out" id="sa-act-out">
+            Pronto para agir! Escolha uma ação rápida ou digite um pedido acima — o Avatar acompanha e executa tudo em tempo real.
+          </div>
+        </div>
+      </div>`;
+    document.body.insertAdjacentHTML("beforeend", html);
+
+    const bd = document.getElementById("sa-actions-backdrop");
+    const closeBtn = document.getElementById("sa-act-close");
+    if (closeBtn) closeBtn.addEventListener("click", () => bd.classList.remove("open"));
+    if (bd) bd.addEventListener("click", (e) => { if (e.target === bd) bd.classList.remove("open"); });
+
+    const form = document.getElementById("sa-act-form");
+    if (form) {
+      form.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const val = (document.getElementById("sa-act-input")?.value || "").trim();
+        if (val) runAiActionCommand(val);
+      });
+    }
+
+    document.querySelectorAll(".sa-act-chip[data-cmd]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cmd = btn.getAttribute("data-cmd");
+        const inp = document.getElementById("sa-act-input");
+        if (inp) inp.value = cmd;
+        runAiActionCommand(cmd);
+      });
+    });
+
+    const toggleIpBtn = document.getElementById("sa-act-toggle-ipbox");
+    if (toggleIpBtn) {
+      toggleIpBtn.addEventListener("click", () => {
+        const box = document.getElementById("sa-act-ip-box");
+        if (!box) return;
+        box.classList.toggle("open");
+        if (box.classList.contains("open")) populateActionIpPicker();
+      });
+    }
+
+    const ipGo = document.getElementById("sa-act-ip-go");
+    if (ipGo) {
+      ipGo.addEventListener("click", () => {
+        const custom = (document.getElementById("sa-act-ip-custom")?.value || "").trim();
+        const picked = (document.getElementById("sa-act-ip-select")?.value || "").trim();
+        const target = custom || picked;
+        if (!target) return;
+        const cmd = `bloquear ip ${target}`;
+        const inp = document.getElementById("sa-act-input");
+        if (inp) inp.value = cmd;
+        runAiActionCommand(cmd);
+      });
+    }
+  }
+
+  async function populateActionIpPicker() {
+    const sel = document.getElementById("sa-act-ip-select");
+    if (!sel) return;
+    try {
+      const r = await fetch("/api/lan/devices", { credentials: "same-origin" });
+      const d = await r.json();
+      const devs = (d.devices || []).slice().sort((a, b) => Number(a.trusted) - Number(b.trusted));
+      const opts = ['<option value="">— Escolha um aparelho da rede —</option>'];
+      devs.forEach((dev) => {
+        if (!dev.ip) return;
+        const tag = dev.quarantined ? "🔒 EM QUARENTENA" : (Number(dev.trusted) === 1 ? "Confiável" : "⚠️ Suspeito/Desconhecido");
+        const name = dev.notes || dev.hostname || dev.vendor || dev.ip;
+        opts.push(`<option value="${dev.ip}">${dev.ip} — ${String(name).slice(0, 28)} (${tag})</option>`);
+      });
+      sel.innerHTML = opts.join("");
+    } catch (_) {
+      sel.innerHTML = '<option value="">Digite o IP ao lado</option>';
+    }
+  }
+
+  function escapeActHtml(s) {
+    return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  async function runAiActionCommand(command) {
+    ensureActionsModal();
+    const out = document.getElementById("sa-act-out");
+    const statusEl = document.getElementById("sa-act-status");
+    const submitBtn = document.getElementById("sa-act-submit");
+    const low = String(command || "").toLowerCase();
+    const poseStart = low.includes("velocidade") || low.includes("speedtest")
+      ? "speedtest"
+      : (low.includes("camera") || low.includes("câmera"))
+        ? "camera"
+        : (low.includes("bloquear") || low.includes("quarentena"))
+          ? "anomaly"
+          : "analyzing";
+
+    if (submitBtn) submitBtn.disabled = true;
+    if (statusEl) statusEl.textContent = `Executando: "${command}"...`;
+    if (out) out.innerHTML = `<div style="color:#7dd3fc;font-weight:600;">⚡ Pi-Sentinel executando "${escapeActHtml(command)}"...</div>`;
+
+    setState(poseStart, `Executando: ${command}`, "Agente Pi-Sentinel operando em tempo real...", {
+      lock: true,
+      busy: true,
+      notifyDock: true,
+      dockMs: 15000,
+    });
+
+    try {
+      const resp = await fetch("/api/ai/execute", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ command }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data.detail || "Falha ao executar comando.");
+      }
+
+      const finalPose = data.avatar_pose || (data.ok ? "success" : "warning");
+      const spoken = data.spoken_summary || data.reply || "Ação concluída.";
+      setState(
+        finalPose,
+        data.ok ? "Ação concluída pelo Pi-Sentinel!" : "Ação concluída com alertas",
+        spoken,
+        { lockMs: 14000, notifyDock: true, dockMs: 10000, speak: spoken }
+      );
+      if (statusEl) statusEl.textContent = `Concluído em ${data.duration_ms || 0} ms ${data.ai_used ? "• via Gemini IA" : "• execução direta"}`;
+
+      const rows = (data.results || []).map((r) => {
+        const icon = r.ok ? "✅" : "⚠️";
+        let extra = "";
+        if (r.action === "auto_heal" && r.data && Array.isArray(r.data.steps)) {
+          extra = `<div style="margin-top:6px;padding-left:10px;border-left:2px solid rgba(56,189,248,0.35);">` +
+            r.data.steps.map((st) => {
+              const ic = st.status === "fixed" ? "🛠️" : st.status === "ok" ? "✅" : "⚠️";
+              return `<div style="font-size:12px;color:#94a3b8;margin:2px 0;">${ic} <strong>${escapeActHtml(st.item)}:</strong> ${escapeActHtml(st.detail)}</div>`;
+            }).join("") + `</div>`;
+        }
+        if (r.action === "quarantine_ip" && r.ok && r.data && r.data.ip) {
+          extra = `<div style="margin-top:6px;"><button type="button" class="sa-act-chip" onclick="window.SentinelAvatar.runCommand('liberar ${escapeActHtml(r.data.ip)}')">✅ Desfazer / Liberar ${escapeActHtml(r.data.ip)}</button></div>`;
+        }
+        return `<div class="sa-act-step"><span>${icon}</span><div style="flex:1;"><div>${escapeActHtml(r.summary)}</div>${extra}</div></div>`;
+      }).join("");
+
+      if (out) {
+        out.innerHTML = rows || `<div>${escapeActHtml(data.reply || "Concluído.")}</div>`;
+      }
+
+      // Refresh live views cleanly
+      if (typeof window.refreshOverview === "function") window.refreshOverview();
+      if (window.state && window.state.view === "lan" && typeof window.loadLan === "function") window.loadLan();
+      if (window.state && window.state.view === "dns" && typeof window.loadDns === "function") window.loadDns();
+      if (window.state && window.state.view === "usb" && typeof window.loadUsb === "function") window.loadUsb();
+    } catch (err) {
+      const msg = err && err.message ? err.message : "Erro ao executar comando.";
+      setState("warning", "Ação não concluída", msg, { lockMs: 9000, notifyDock: true, dockMs: 8000, speak: msg });
+      if (statusEl) statusEl.textContent = "Falha na execução.";
+      if (out) out.innerHTML = `<div style="color:#fca5a5;">⚠️ ${escapeActHtml(msg)}</div>`;
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  }
+
+  function openActionsHub(prefillCmd) {
+    ensureActionsModal();
+    const bd = document.getElementById("sa-actions-backdrop");
+    const img = document.getElementById("sa-act-avatar-img");
+    if (img && STATES[currentState]) img.src = STATES[currentState].img;
+    if (bd) bd.classList.add("open");
+    const inp = document.getElementById("sa-act-input");
+    if (inp) {
+      if (prefillCmd) inp.value = prefillCmd;
+      setTimeout(() => inp.focus(), 80);
+    }
+  }
+
+  function runAction(pose, headline, detail, opts) {
+    stopDemo();
+    const o = Object.assign({ lock: true, busy: true, notifyDock: true, dockMs: 14000 }, opts || {});
+    setState(pose || "analyzing", headline || "Executando ação...", detail || "Pi-Sentinel em operação...", o);
+  }
+
+  function finishAction(ok, headline, detail, opts) {
+    const o = Object.assign(
+      { lockMs: 10000, notifyDock: true, dockMs: 8500, speak: detail || headline },
+      opts || {}
+    );
+    const pose = o.pose || (ok ? "success" : "warning");
+    setState(pose, headline || (ok ? "Concluído!" : "Atenção"), detail || "", o);
+  }
+
   window.SentinelAvatar = {
     init() {
       preloadImages();
@@ -801,9 +1055,12 @@
         );
       }
     },
+    runAction,
+    finishAction,
+    openActionsHub,
+    runCommand: runAiActionCommand,
     setState,
     reactTap,
-    toggleDemo,
     toggleVoice,
     toggleFullscreen,
   };

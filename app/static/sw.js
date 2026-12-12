@@ -1,5 +1,5 @@
 /* Pi-Sentinel Minimal PWA Service Worker (static assets cache only; network-first for live telemetry) */
-const CACHE_NAME = "pi-sentinel-static-v11";
+const CACHE_NAME = "pi-sentinel-static-v12";
 const STATIC_ASSETS = [
   "/static/logo.png",
   "/static/favicon.png",

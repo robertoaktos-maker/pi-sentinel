@@ -3073,3 +3073,44 @@ async function runHomeVulnAudit() {
     }
   }
 }
+
+
+/* ==================== PI_SENTINEL_AVATAR_ACTION_HOOKS (REAL ACTIONS -> LIVE AVATAR) ==================== */
+(function wireRealAvatarActions() {
+  function wrapAsync(fnName, startPose, startTitle, startDetail, doneTitleFn, donePose) {
+    const orig = window[fnName];
+    if (typeof orig !== "function") return;
+    window[fnName] = async function (...args) {
+      const av = window.SentinelAvatar;
+      if (av && typeof av.runAction === "function") {
+        av.runAction(startPose, startTitle, typeof startDetail === "function" ? startDetail(...args) : startDetail);
+      }
+      try {
+        const res = await orig.apply(this, args);
+        if (av && typeof av.finishAction === "function") {
+          const msg = typeof doneTitleFn === "function" ? doneTitleFn(res, ...args) : doneTitleFn;
+          av.finishAction(true, msg || "Ação concluída!", "Operação executada com sucesso pelo Pi-Sentinel.", { pose: donePose || "success" });
+        }
+        return res;
+      } catch (err) {
+        if (av && typeof av.finishAction === "function") {
+          av.finishAction(false, "Falha na ação", err?.message || "Verifique os logs do serviço.", { pose: "warning" });
+        }
+        throw err;
+      }
+    };
+  }
+
+  wrapAsync("scanLanNow", "analyzing", "Escaneando rede LAN...", "Varrendo ARP e dispositivos ativos na rede local...", "Varredura LAN concluída!");
+  wrapAsync("identifyLanNow", "analyzing", "Identificando aparelhos...", "Consultando SSDP, mDNS, NetBIOS, OUI e DNS...", "Identificação de aparelhos concluída!");
+  wrapAsync("sendWol", "analyzing", "Enviando Wake-on-LAN...", "Disparando pacote mágico na rede local...", "Pacote Wake-on-LAN enviado!");
+  wrapAsync("sendWolDefault", "analyzing", "Ligando PC via WoL...", "Enviando pacote mágico Wake-on-LAN...", "Comando de ligar PC enviado!");
+  wrapAsync("runPortAudit", "analyzing", "Auditando 17 portas TCP...", "Verificando exposição de portas na LAN...", "Auditoria de portas concluída!");
+  wrapAsync("runDeepXray", "analyzing", "Executando Raio-X profundo...", "Analisando TTL, MAC, portas e histórico DNS...", "Raio-X do dispositivo pronto!");
+  wrapAsync("blockDomain", "anomaly", "Bloqueando domínio DNS...", (d) => `Adicionando ${d || "domínio"} às regras do AdGuard Home...`, (r, d) => `Domínio ${d || ""} bloqueado!`, "anomaly");
+  wrapAsync("startFocusTimer", "analyzing", "Ativando Modo Foco...", (m) => `Bloqueando distrações por ${m || 60} minutos no AdGuard...`, "Modo Foco ativado!");
+  wrapAsync("cancelFocusTimer", "analyzing", "Desativando Modo Foco...", "Restaurando acesso normal aos serviços...", "Modo Foco encerrado!");
+  wrapAsync("runBackupNow", "analyzing", "Executando backup...", "Gravando banco e configurações no NAS USB...", "Backup concluído com sucesso!");
+  wrapAsync("rescanUsbNow", "analyzing", "Verificando unidades USB...", "Reescaneando discos e montagens no Raspberry Pi...", "Unidades USB verificadas!");
+  wrapAsync("toggleLanTrust", "analyzing", "Atualizando confiança LAN...", "Gravando status do dispositivo no banco...", (r, mac, tv) => (Number(tv) === 1 ? "Dispositivo marcado como confiável!" : "Status de investigação atualizado!"), "success");
+})();
