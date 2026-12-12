@@ -1,5 +1,5 @@
-/* Pi-Sentinel Minimal PWA Service Worker (static assets cache only; network-first for live telemetry) */
-const CACHE_NAME = "pi-sentinel-static-v12";
+/* Pi-Sentinel Minimal PWA Service Worker (images/fonts only; HTML/JS/CSS always live from Pi) */
+const CACHE_NAME = "pi-sentinel-static-v13";
 const STATIC_ASSETS = [
   "/static/logo.png",
   "/static/favicon.png",
@@ -26,17 +26,23 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    )
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
+      .then(() => self.clients.matchAll({ type: "window" }))
+      .then((clients) => {
+        clients.forEach((c) => c.postMessage({ type: "PI_SENTINEL_UPDATE", cache: CACHE_NAME }));
+      })
   );
-  self.clients.claim();
 });
 
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== "GET") return;
   if (url.pathname.startsWith("/api/")) return;
+  if (url.pathname === "/" || url.pathname.endsWith(".html") || url.pathname.endsWith(".js") || url.pathname.endsWith(".css")) {
+    return;
+  }
   if (url.pathname.startsWith("/static/fonts/") || url.pathname.endsWith(".png") || url.pathname.endsWith(".jpg")) {
     event.respondWith(
       caches.match(event.request).then((cached) => cached || fetch(event.request))

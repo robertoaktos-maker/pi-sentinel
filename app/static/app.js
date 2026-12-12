@@ -359,6 +359,10 @@ async function refreshOverview() {
       api("/api/timeline?limit=80"),
       api(`/api/wan/sla?hours=${slaHours}`).catch(() => null),
     ]);
+    if (ov && ov.ui_build && _UI_BUILD_META && ov.ui_build !== _UI_BUILD_META) {
+      _triggerUiAutoReload(ov.ui_build);
+      return;
+    }
     state.overview = ov;
     state.events = tl.events || [];
     if (sla) {
@@ -2776,8 +2780,32 @@ async function testTelegram() {
 }
 
 /* ==================== INIT ==================== */
+const _UI_BUILD_META = (document.querySelector('meta[name="pi-ui-build"]') || {}).content || "";
+function _triggerUiAutoReload(targetBuild) {
+  try {
+    const key = "pi_sentinel_reloaded_build";
+    const stamp = String(targetBuild || "sw-update");
+    if (sessionStorage.getItem(key) === stamp) return;
+    sessionStorage.setItem(key, stamp);
+    window.location.reload();
+  } catch (_) {
+    window.location.reload();
+  }
+}
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js").catch(() => {});
+  let _swHadController = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (_swHadController) _triggerUiAutoReload("sw-v13");
+    _swHadController = true;
+  });
+  navigator.serviceWorker.addEventListener("message", (ev) => {
+    if (ev && ev.data && ev.data.type === "PI_SENTINEL_UPDATE") {
+      _triggerUiAutoReload(ev.data.cache || "sw-update");
+    }
+  });
+  navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" })
+    .then((reg) => { try { reg.update(); } catch (_) {} })
+    .catch(() => {});
 }
 const initialHash = (window.location.hash || "#overview").replace("#", "");
 navigate(VALID_VIEWS.includes(initialHash) ? initialHash : "overview");

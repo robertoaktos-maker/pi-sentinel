@@ -335,6 +335,9 @@ async def lifespan(_app: FastAPI):
     wifi_wids.stop()
 
 
+UI_BUILD = "2026.12.12-v3.1"
+
+
 app = FastAPI(
     title="Pi-Sentinel",
     version="9.0.0",
@@ -354,7 +357,12 @@ PUBLIC_EXACT = {"/login", "/api/auth/login", "/api/auth/logout", "/api/auth/me",
 async def auth_middleware(request: Request, call_next):
     path = request.url.path
     if path.startswith("/static/") or path in PUBLIC_EXACT:
-        return await call_next(request)
+        resp = await call_next(request)
+        if path in ("/", "/login", "/desk", "/sw.js") or path.endswith((".js", ".css", ".html")):
+            resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+            resp.headers["Pragma"] = "no-cache"
+            resp.headers["Expires"] = "0"
+        return resp
 
     s = load_settings()
     if not s.get("auth_enabled", True):
@@ -486,7 +494,7 @@ def pwa_service_worker():
     return FileResponse(
         path=str(sw_file),
         media_type="application/javascript",
-        headers={"Service-Worker-Allowed": "/", "Cache-Control": "no-cache"},
+        headers={"Service-Worker-Allowed": "/", "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0", "Pragma": "no-cache"},
     )
 
 
@@ -516,7 +524,14 @@ def login_page():
 def index():
     html_file = STATIC_DIR / "index.html"
     if html_file.exists():
-        return FileResponse(html_file)
+        return FileResponse(
+            html_file,
+            headers={
+                "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+                "Pragma": "no-cache",
+                "Expires": "0",
+            },
+        )
     return HTMLResponse("<h1>Pi-Sentinel</h1><p>Interface não encontrada.</p>")
 
 
@@ -805,6 +820,7 @@ def _build_overview_payload() -> dict[str, Any]:
     open_events = [e for e in events if e.get("situation") != "resolvido" and e.get("status") != "resolved"]
     return {
         "ts": int(time.time()),
+        "ui_build": UI_BUILD,
         "system": _get_system_metrics(),
         "wids": wids_st,
         "wan": wan_st,

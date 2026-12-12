@@ -662,7 +662,7 @@
       demoTimer = null;
     }
     const btn = document.getElementById("sa-btn-demo");
-    if (btn) btn.textContent = "Reações";
+    if (btn) btn.textContent = "⚡ Ações IA";
   }
 
   function toggleDemo() {
