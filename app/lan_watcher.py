@@ -35,7 +35,24 @@ def shannon_entropy(text: str) -> float:
     return -sum((c / length) * math.log2(c / length) for c in counts.values())
 
 
+
+BENIGN_HEURISTIC_SUFFIXES = (
+    ".invalid", ".local", ".arpa", ".lan", ".home",
+    "fbcdn.net", "facebook.com", "instagram.com", "whatsapp.net",
+    "epicgames.com", "unrealengine.com",
+    "akamaiedge.net", "akamaihd.net", "akadns.net", "edgesuite.net", "edgekey.net",
+    "cloudfront.net", "amazonaws.com", "fastly.net", "cloudflare.net", "cloudflare-dns.com",
+    "googleapis.com", "gstatic.com", "googleusercontent.com", "gvt1.com", "gvt2.com",
+    "apple.com", "icloud.com", "aaplimg.com", "apple-dns.net", "mzstatic.com",
+    "microsoft.com", "windows.com", "windowsupdate.com", "msedge.net", "office.com", "live.com",
+    "netflix.com", "nflxvideo.net", "spotify.com", "scdn.co", "playstation.net", "xboxlive.com",
+    "tuyaus.com", "tuyaeu.com", "tuyacn.com", "amazon.com", "a2z.com",
+)
+
 def score_domain(domain: str) -> tuple[float, list[str]]:
+    d_chk = (domain or "").strip().lower().rstrip(".")
+    if any(d_chk == suf or d_chk.endswith("." + suf) or (suf.startswith(".") and d_chk.endswith(suf)) for suf in BENIGN_HEURISTIC_SUFFIXES):
+        return 0.0, []
     """Heuristic suspicion score (0..10) for DNS domain names (DGA / exfil)."""
     d = domain.lower().strip(".")
     if not d or "." not in d:
