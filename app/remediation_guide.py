@@ -22,7 +22,61 @@ from .config import DATA_DIR, load_settings
 from .lan_watcher import score_domain
 from .vuln_auditor import AUDIT_CACHE_FILE
 
+DISMISSED_FILE: Path = DATA_DIR / "remediation_dismissed.json"
 SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "info": 3}
+
+
+def _load_dismissed() -> dict[str, int]:
+    now = int(time.time())
+    try:
+        if DISMISSED_FILE.exists():
+            raw = json.loads(DISMISSED_FILE.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return {str(k): int(v) for k, v in raw.items() if int(v or 0) > now}
+    except Exception:
+        pass
+    return {}
+
+
+def _save_dismissed(data: dict[str, int]) -> None:
+    try:
+        DISMISSED_FILE.parent.mkdir(parents=True, exist_ok=True)
+        DISMISSED_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def dismiss_remediation_item(item_id: str, days: int = 7) -> dict[str, Any]:
+    iid = (item_id or "").strip()
+    if not iid:
+        return {"ok": False, "error": "ID do aviso ausente."}
+    days = max(1, min(90, int(days or 7)))
+    d = _load_dismissed()
+    d[iid] = int(time.time()) + days * 86400
+    _save_dismissed(d)
+    return {"ok": True, "item_id": iid, "days": days, "dismissed_count": len(d), "summary": f"Aviso silenciado por {days} dia(s)."}
+
+
+def restore_dismissed_items() -> dict[str, Any]:
+    prev = _load_dismissed()
+    _save_dismissed({})
+    return {"ok": True, "restored": len(prev), "summary": f"{len(prev)} aviso(s) restaurado(s) no guia."}
+
+
+def _detect_live_5g_channel() -> str:
+    try:
+        aps = db.list_wifi_aps(recent_seconds=7200)
+        for a in aps:
+            ch = int(a.get("channel") or 0)
+            if ch >= 36 and a.get("trusted"):
+                return str(ch)
+        for a in aps:
+            ch = int(a.get("channel") or 0)
+            if ch >= 36 and a.get("band") == "5GHz":
+                return str(ch)
+    except Exception:
+        pass
+    return ""
 
 CORE_SERVICES = [
     "AdGuardHome",
@@ -403,19 +457,43 @@ def build_remediation_guide(ctx: dict[str, Any] | None = None) -> dict[str, Any]
             ],
         })
 
-    # 8. Proactive Wi-Fi Optimization Guide (always available as helpful tip)
+    # 8. Proactive Wi-Fi Optimization Guide (dynamically reflecting live 5 GHz channel when detected)
+    ch5 = _detect_live_5g_channel()
+    ch5_note = f" (canal {ch5} detectado)" if ch5 else ""
     tips.append({
         "id": "wifi_channel_guide",
         "severity": "info",
         "category": "Rede & Wi-Fi",
         "title": "Dica de ouro para Wi-Fi rápido na casa (Roteador)",
-        "why": "A banda 2.4 GHz costuma sofrer interferência de redes vizinhas em canais sobrepostos, enquanto o 5 GHz oferece mais velocidade e menos congestionamento.",
+        "why": f"A banda 2.4 GHz costuma sofrer interferência de redes vizinhas em canais sobrepostos, enquanto o 5 GHz{ch5_note} oferece mais velocidade e menos congestionamento.",
         "steps": [
-            "Conecte celulares e notebooks rápidos na sua rede 5 GHz (Wi-Fi 6 / canal livre).",
+            f"Conecte celulares e notebooks rápidos na sua rede 5 GHz{ch5_note} (Wi-Fi 5/6 / canal livre).",
             "No roteador (http://192.168.0.1 → Wi-Fi → 2.4 GHz), fixe um canal não sobreposto (1, 6 ou 11) com largura 20 MHz.",
             "Deixe o 2.4 GHz dedicado a câmeras IP, tomadas inteligentes e dispositivos IoT.",
         ],
     })
+
+    # Attach "Ciente / Silenciar 7 dias" action for manual/hardware items and filter dismissed ones
+    dismissed = _load_dismissed()
+    dismissed_active: list[dict[str, Any]] = []
+    visible_problems: list[dict[str, Any]] = []
+    for p in problems:
+        pid = str(p.get("id") or "")
+        if not p.get("auto_fixable") and pid:
+            acts = list(p.get("actions") or [])
+            if not any(a.get("kind") == "dismiss_item" for a in acts):
+                acts.append({
+                    "label": "🔇 Ciente (ocultar 7 dias)",
+                    "kind": "dismiss_item",
+                    "payload": {"item_id": pid, "days": 7},
+                    "style": "secondary",
+                })
+            p["actions"] = acts
+        if pid and pid in dismissed:
+            dismissed_active.append({"id": pid, "title": p.get("title", pid), "until": dismissed[pid]})
+        else:
+            visible_problems.append(p)
+    problems = visible_problems
 
     problems.sort(key=lambda x: SEV_ORDER.get(x.get("severity", "medium"), 9))
     auto_fixable_count = sum(1 for p in problems if p.get("auto_fixable"))
@@ -436,6 +514,8 @@ def build_remediation_guide(ctx: dict[str, Any] | None = None) -> dict[str, Any]
         "critical_count": crit_count,
         "high_count": high_count,
         "auto_fixable_count": auto_fixable_count,
+        "dismissed_count": len(dismissed_active),
+        "dismissed_items": dismissed_active,
         "readiness_percent": readiness,
         "house_score": house_score,
         "zeroed": len(problems) == 0,
@@ -503,7 +583,19 @@ def run_remediation_autofix(ctx: dict[str, Any]) -> dict[str, Any]:
         except Exception as exc:
             steps_done.append(f"Otimização DNS ignorada: {exc}")
 
-    # 3. Clear watch_critical on quarantined / stale old-subnet devices + acknowledge resolved/noise alerts
+    # 3. Re-run vulnerability audit cleanly WITHOUT spawning duplicate alerts
+    try:
+        va = (ctx or {}).get("vuln_auditor")
+        if va:
+            audit = va.run_audit(trigger="remediation_autofix", emit_alert=False)
+            if audit.get("ok"):
+                steps_done.append(
+                    f"Auditoria atualizada: Score da casa {audit.get('house_score')}/100 ({audit.get('overall_risk')})."
+                )
+    except Exception as exc:
+        steps_done.append(f"Auditoria não pôde rodar agora: {exc}")
+
+    # 4. Clear watch_critical on quarantined / stale old-subnet devices + resolve ALL pending alerts & timeline events
     with db.get_conn() as conn:
         c_stale = conn.execute(
             """
@@ -520,21 +612,12 @@ def run_remediation_autofix(ctx: dict[str, Any]) -> dict[str, Any]:
             steps_done.append(f"Removida marcação 'Crítico' de {c_stale} aparelho(s) em quarentena/sub-rede antiga.")
 
         c_ack = conn.execute("UPDATE alerts SET acknowledged = 1 WHERE acknowledged = 0").rowcount
-        c_tl = conn.execute("UPDATE timeline_events SET status = 'resolved' WHERE status != 'resolved' AND status != 'resolvido'").rowcount
+        c_tl = conn.execute(
+            "UPDATE timeline_events SET status = 'resolved', situation = 'resolvido' "
+            "WHERE status != 'resolved' OR situation != 'resolvido'"
+        ).rowcount
         if c_ack or c_tl:
             steps_done.append(f"Zerados {c_ack} alerta(s) e {c_tl} evento(s) antigos/resolvidos.")
-
-    # 4. Re-run vulnerability audit with clean rules
-    try:
-        va = (ctx or {}).get("vuln_auditor")
-        if va:
-            audit = va.run_audit(trigger="remediation_autofix")
-            if audit.get("ok"):
-                steps_done.append(
-                    f"Auditoria atualizada: Score da casa {audit.get('house_score')}/100 ({audit.get('overall_risk')})."
-                )
-    except Exception as exc:
-        steps_done.append(f"Auditoria não pôde rodar agora: {exc}")
 
     guide = build_remediation_guide(ctx)
     db.add_action_history(

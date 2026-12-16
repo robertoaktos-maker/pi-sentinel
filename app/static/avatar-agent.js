@@ -523,7 +523,7 @@
     if (!force && Date.now() < lockedUntil) return;
 
     const stark = d.stark || {};
-    const posture = stark.posture || {};
+    const posture = d.posture || stark.posture || {};
     const sys = d.system || {};
     const svcList = getServiceList(d);
     const downSvcs = svcList.filter((s) => s && !s.ok).map((s) => s.name);
@@ -537,12 +537,11 @@
 
     const criticalReasons = [];
     if (downSvcs.length) criticalReasons.push(`Serviço indisponível: ${downSvcs.join(", ")}`);
-    if (sys.undervoltage_now) criticalReasons.push(`Subtensão ativa na fonte (${sys.throttled_hex})`);
     if (arp.enabled && arp.gateway_ok === false) criticalReasons.push("Conflito ARP detectado no roteador!");
     if (hp.enabled && (hp.hits_24h || 0) > 0) criticalReasons.push(`Honeypot acionado (${hp.hits_24h} tentativa(s) em 24h)`);
     if (wan.code && wan.code !== "all_ok") criticalReasons.push(`Internet: ${wan.label || wan.code}`);
 
-    const critEvent = evs.find((e) => e.severity === "critical" && e.situation !== "resolvido");
+    const critEvent = evs.find((e) => e.severity === "critical" && e.situation !== "resolvido" && e.status !== "resolved");
     if (critEvent && !criticalReasons.length) criticalReasons.push(critEvent.title);
 
     if (criticalReasons.length > 0 || posture.level === "critical") {
@@ -559,10 +558,11 @@
     }
 
     const warnReasons = [];
-    if ((counts.open_alerts || 0) > 0) warnReasons.push(`${counts.open_alerts} alerta(s) aberto(s)`);
-    if ((counts.lan_untrusted || 0) > 0) warnReasons.push(`${counts.lan_untrusted} aparelho(s) aguardando identificação`);
+    const openAlerts = Number(counts.alerts_unack ?? counts.timeline_open ?? 0);
+    if (openAlerts > 0) warnReasons.push(`${openAlerts} alerta(s) aberto(s)`);
+    if ((counts.lan_investigating || 0) > 0) warnReasons.push(`${counts.lan_investigating} aparelho(s) em investigação`);
     if (sys.temp_c && sys.temp_c >= 70) warnReasons.push(`Temperatura alta no Pi (${sys.temp_c}°C)`);
-    if (sys.undervoltage_past) warnReasons.push(`Subtensão registrada no boot (${sys.throttled_hex})`);
+    if (sys.undervoltage_now) warnReasons.push(`Tensão baixa na fonte 5V (${sys.throttled_hex}) — aviso físico`);
     if (wids.mode === "scan_fallback") warnReasons.push("Radar Wi-Fi em modo varredura");
 
     if (warnReasons.length > 0 || posture.level === "warning") {
@@ -661,8 +661,6 @@
       clearTimeout(demoTimer);
       demoTimer = null;
     }
-    const btn = document.getElementById("sa-btn-demo");
-    if (btn) btn.textContent = "⚡ Ações IA";
   }
 
   function toggleDemo() {
@@ -672,8 +670,6 @@
       return;
     }
     demoActive = true;
-    const btn = document.getElementById("sa-btn-demo");
-    if (btn) btn.textContent = "Parar";
 
     const seq = [
       { mode: "idle", title: "1/7 • Modo Vigilante", text: "Tudo calmo na rede. Fico observando LAN, DNS, Wi-Fi e o Pi 3B 24 horas por dia." },
@@ -901,6 +897,7 @@
 
       // Refresh live views cleanly
       if (typeof window.refreshOverview === "function") window.refreshOverview();
+      if (typeof window.refreshRemediationGuide === "function") window.refreshRemediationGuide(true);
       if (window.state && window.state.view === "lan" && typeof window.loadLan === "function") window.loadLan();
       if (window.state && window.state.view === "dns" && typeof window.loadDns === "function") window.loadDns();
       if (window.state && window.state.view === "usb" && typeof window.loadUsb === "function") window.loadUsb();

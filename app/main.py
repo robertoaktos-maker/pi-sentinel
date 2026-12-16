@@ -64,7 +64,13 @@ from .honeypot import LanHoneypot
 from .quarantine import DEFAULT_QUARANTINE_MSG, QuarantineManager, deep_xray_device
 from .vuln_auditor import VulnerabilityAuditor
 from .ai_actions import execute_ai_command, run_auto_heal
-from .remediation_guide import build_remediation_guide, optimize_adguard_dns_fast, run_remediation_autofix
+from .remediation_guide import (
+    build_remediation_guide,
+    dismiss_remediation_item,
+    optimize_adguard_dns_fast,
+    restore_dismissed_items,
+    run_remediation_autofix,
+)
 from .lan_watcher import LanAndDnsWatcher
 from .port_auditor import audit_lan_host
 from .report_builder import build_printable_report_html
@@ -336,7 +342,7 @@ async def lifespan(_app: FastAPI):
     wifi_wids.stop()
 
 
-UI_BUILD = "2026.12.12-v3.2"
+UI_BUILD = "2026.12.16-v3.3"
 
 
 app = FastAPI(
@@ -717,7 +723,8 @@ def _compute_posture(
     open_sec_crit = [e for e in open_events if e.get("category") == "seguranca" and e.get("severity") == "critical"]
     open_avail_down = [e for e in open_events if e.get("category") == "disponibilidade"]
     open_inv = [e for e in open_events if e.get("category") == "inventario"]
-    pending_lan = sum(1 for d in devices if int(d.get("trusted", 0)) != 1)
+    investigating_lan = sum(1 for d in devices if int(d.get("trusted", 0)) == -1)
+    pending_lan = sum(1 for d in devices if int(d.get("trusted", 0)) == 0)
 
     score -= min(35, len(open_sec_crit) * 20 + len(open_avail_down) * 15 + min(3, len(open_inv)) * 4)
     score = max(10, min(100, score))
@@ -728,12 +735,21 @@ def _compute_posture(
     elif not ag_ok or open_avail_down or (wan and not wan.get("wan_ok", True)):
         level = "critical"
         summary = "Disponibilidade: serviço ou link WAN indisponível (sem evidência automática de invasão)"
-    elif open_events or pending_lan > 0:
+    elif open_events or investigating_lan > 0:
         level = "warning"
-        summary = f"Inventário/Monitoramento: {len(open_events)} evento(s) em análise"
+        parts_w: list[str] = []
+        if open_events:
+            parts_w.append(f"{len(open_events)} evento(s) em análise")
+        if investigating_lan:
+            parts_w.append(f"{investigating_lan} aparelho(s) em investigação")
+        summary = "Monitoramento: " + " • ".join(parts_w)
     else:
         level = "healthy"
-        summary = "Serviços operacionais e nenhum evento aberto"
+        summary = (
+            f"Serviços operacionais • {pending_lan} aparelho(s) novo(s) aguardando classificação na LAN"
+            if pending_lan > 0
+            else "Serviços operacionais e nenhum evento aberto"
+        )
 
     return {
         "score": score,
@@ -753,9 +769,10 @@ def _build_stark_changes() -> dict[str, Any]:
 
     new_devs_open = sum(1 for d in devices if int(d.get("trusted", 0)) == 0)
     investigating_devs = sum(1 for d in devices if int(d.get("trusted", 0)) == -1)
-    wifi_open = sum(1 for e in events_24h if e["kind"] == "wifi_alert" and e.get("situation") != "resolvido")
-    dns_events_24h = sum(1 for e in events_24h if e["kind"] in ("dns_block", "dns_suspicious"))
-    outages_24h = sum(1 for e in events_24h if e["kind"] == "service_down")
+    open_24h = [e for e in events_24h if e.get("situation") != "resolvido" and e.get("status") != "resolved"]
+    wifi_open = sum(1 for e in open_24h if e["kind"] == "wifi_alert")
+    dns_events_24h = sum(1 for e in open_24h if e["kind"] in ("dns_block", "dns_suspicious"))
+    outages_24h = sum(1 for e in open_24h if e["kind"] == "service_down")
     hp_hits_24h = db.count_honeypot_hits(since_ts=since_24h)
     services_online = sum(1 for s in checks.values() if s.get("ok"))
     services_total = len(checks)
@@ -947,6 +964,7 @@ def api_lan_port_audit(mac: str, body: PortAuditReq | None = None):
 
 class FocusStartReq(BaseModel):
     ids: list[str] | None = None
+    services: list[str] | None = None
     minutes: int = 60
     label: str = "Modo Foco"
 
@@ -959,7 +977,8 @@ def api_dns_focus_status():
 @app.post("/api/dns/focus")
 def api_dns_focus_start(body: FocusStartReq):
     try:
-        res = focus_manager.start_focus(service_ids=body.ids, minutes=body.minutes, label=body.label)
+        chosen = body.ids if body.ids is not None else body.services
+        res = focus_manager.start_focus(service_ids=chosen, minutes=body.minutes, label=body.label)
         if not res.get("ok"):
             raise HTTPException(status_code=400, detail=res.get("error", "Falha ao iniciar Modo Foco"))
         return res
@@ -1281,11 +1300,31 @@ def api_remediation_optimize_dns():
     return {**res, "guide": build_remediation_guide(_ai_action_ctx())}
 
 
+class RemediationDismissReq(BaseModel):
+    item_id: str
+    days: int = 7
+
+
+@app.post("/api/remediation/dismiss")
+def api_remediation_dismiss(body: RemediationDismissReq):
+    res = dismiss_remediation_item(body.item_id, days=body.days)
+    return {**res, "guide": build_remediation_guide(_ai_action_ctx())}
+
+
+@app.post("/api/remediation/restore-dismissed")
+def api_remediation_restore_dismissed():
+    res = restore_dismissed_items()
+    return {**res, "guide": build_remediation_guide(_ai_action_ctx())}
+
+
 @app.post("/api/remediation/ack-alerts")
 def api_remediation_ack_alerts():
     with db.get_conn() as conn:
         c_ack = conn.execute("UPDATE alerts SET acknowledged = 1 WHERE acknowledged = 0").rowcount
-        c_tl = conn.execute("UPDATE timeline_events SET status = 'resolved' WHERE status != 'resolved' AND status != 'resolvido'").rowcount
+        c_tl = conn.execute(
+            "UPDATE timeline_events SET status = 'resolved', situation = 'resolvido' "
+            "WHERE status != 'resolved' OR situation != 'resolvido'"
+        ).rowcount
     return {
         "ok": True,
         "acknowledged": c_ack,
@@ -1577,12 +1616,18 @@ def api_dns_services_set(body: BlockedServicesReq):
 
 class BlockDomainReq(BaseModel):
     domain: str
+    action: str = "block"
 
 
 @app.post("/api/dns/block")
 def api_dns_block(body: BlockDomainReq):
     try:
-        res = lan_watcher.get_adguard_client().block_domain(body.domain)
+        act = (body.action or "block").strip().lower()
+        cli = lan_watcher.get_adguard_client()
+        if act in ("unblock", "remove", "allow"):
+            res = cli.unblock_domain(body.domain)
+            return {"ok": True, **res}
+        res = cli.block_domain(body.domain)
         hhmm = datetime.now().strftime("%Hh%M")
         db.add_timeline_event(
             kind="dns_block",

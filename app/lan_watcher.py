@@ -153,12 +153,23 @@ class AdGuardClient:
     def block_domain(self, domain: str) -> dict[str, Any]:
         domain = domain.strip().lower().lstrip(".")
         filt = self._request("GET", "/control/filtering/status")
-        rules: list[str] = filt.get("user_rules") or []
+        rules: list[str] = list(filt.get("user_rules") or [])
         rule = f"||{domain}^"
         if rule not in rules:
             rules.append(rule)
             self._request("POST", "/control/filtering/set_rules", {"rules": rules})
         return {"blocked": True, "rule": rule, "total_user_rules": len(rules)}
+
+    def unblock_domain(self, domain: str) -> dict[str, Any]:
+        domain = domain.strip().lower().lstrip(".")
+        filt = self._request("GET", "/control/filtering/status")
+        rules: list[str] = list(filt.get("user_rules") or [])
+        rule = f"||{domain}^"
+        cleaned = [r for r in rules if r.strip().lower() != rule]
+        removed = len(rules) - len(cleaned)
+        if removed > 0:
+            self._request("POST", "/control/filtering/set_rules", {"rules": cleaned})
+        return {"blocked": False, "removed": removed, "rule": rule, "total_user_rules": len(cleaned)}
 
     def get_blocked_services(self) -> dict[str, Any]:
         """Get currently blocked service IDs from AdGuard Home (v0.107.30+ / v1.x)."""

@@ -1136,7 +1136,7 @@ function openPostureDetail() {
       <th>${c.ok ? '<span class="badge badge-ok">Atendido</span>' : '<span class="badge badge-warn">Pendente</span>'}</th>
       <td>
         <div>${esc(c.label)}</div>
-        ${!c.ok && c.action ? `<button class="btn btn-sm" style="margin-top:6px;" type="button" onclick="closeDetail();navigate('${esc(c.action === "lan" ? "dns" : c.action)}')">Abrir módulo</button>` : ""}
+        ${!c.ok && c.action ? `<button class="btn btn-sm" style="margin-top:6px;" type="button" onclick="closeDetail();navigate('${esc(c.action)}')">Abrir módulo</button>` : ""}
       </td>
     </tr>`).join("");
 
@@ -3201,8 +3201,12 @@ function renderRemediationGuide(g) {
   }
 
   const problems = Array.isArray(g.problems) ? g.problems : [];
+  const dismissedCnt = Number(g.dismissed_count || 0);
+  const restoreHtml = dismissedCnt > 0
+    ? `<div style="margin-top:10px;text-align:right;"><button class="btn btn-sm" type="button" onclick="runRemediationAction('restore_dismissed', {}, this)">🔔 Restaurar ${dismissedCnt} aviso(s) silenciado(s)</button></div>`
+    : "";
   if (!problems.length) {
-    listEl.innerHTML = `<div class="rem-zeroed">✅ Rede 100% zerada! Nenhum problema crítico, serviço parado, alerta pendente ou aparelho em quarentena. Score da casa: ${score}/100.</div>`;
+    listEl.innerHTML = `<div class="rem-zeroed">✅ Rede 100% zerada! Nenhum problema crítico, serviço parado, alerta pendente ou aparelho em quarentena. Score da casa: ${score}/100.</div>${restoreHtml}`;
   } else {
     const sevMap = {
       critical: { lbl: "CRÍTICO", cls: "badge-danger" },
@@ -3215,7 +3219,6 @@ function renderRemediationGuide(g) {
       const stepsHtml = (p.steps || []).map((s) => `<li>${esc(s)}</li>`).join("");
       const actsHtml = (p.actions || []).map((a) => {
         const cls = a.style === "success" ? "rem-btn-success" : a.style === "primary" ? "rem-btn-primary" : "";
-        const payloadAttr = esc(JSON.stringify(a.payload || {}));
         return `<button class="btn btn-sm ${cls}" type="button" onclick='runRemediationAction(${JSON.stringify(a.kind)}, ${JSON.stringify(a.payload || {})}, this)'>${esc(a.label)}</button>`;
       }).join("");
       return `
@@ -3229,7 +3232,7 @@ function renderRemediationGuide(g) {
           ${stepsHtml ? `<ol class="rem-steps">${stepsHtml}</ol>` : ""}
           ${actsHtml ? `<div class="rem-actions">${actsHtml}</div>` : ""}
         </article>`;
-    }).join("");
+    }).join("") + restoreHtml;
   }
 
   if (tipsEl) {
@@ -3269,28 +3272,36 @@ async function runRemediationAction(kind, payload = {}, btnEl = null) {
     if (kind === "auto_fix") {
       if (av && av.runAction) av.runAction("analyzing", "Zerando problemas automáticos", "Executando Auto-Reparo, limpando alertas falsos e re-auditando a rede...", { speak: "Iniciando correção automática para zerar os problemas da rede." });
       res = await api("/api/remediation/auto-fix", { method: "POST" });
-      if (av && av.finishAction) av.finishAction("success", "Correções aplicadas", res.summary || "Problemas automáticos resolvidos.", { speak: `Correções concluídas. Restam ${res.guide ? res.guide.total_problems : 0} pendências manuais.` });
+      const remCnt = res.guide ? res.guide.total_problems : 0;
+      if (av && av.finishAction) av.finishAction(true, "Correções aplicadas", res.summary || "Problemas automáticos resolvidos.", { pose: "success", speak: `Correções concluídas. Restam ${remCnt} pendências manuais.` });
     } else if (kind === "auto_heal") {
       if (av && av.runAction) av.runAction("analyzing", "Auto-Reparo em andamento", "Verificando serviços, DNS, firewall e NAS USB...", { speak: "Executando auto-reparo completo." });
       res = await api("/api/actions/auto-heal", { method: "POST" });
-      if (av && av.finishAction) av.finishAction("success", "Auto-Reparo concluído", res.summary || "Serviços recuperados.", { speak: res.summary || "Auto-reparo concluído." });
+      if (av && av.finishAction) av.finishAction(!!res.ok, "Auto-Reparo concluído", res.summary || "Serviços recuperados.", { pose: res.ok ? "success" : "warning", speak: res.summary || "Auto-reparo concluído." });
     } else if (kind === "vuln_audit") {
       if (av && av.runAction) av.runAction("analyzing", "Re-auditando vulnerabilidades", "Verificando UPnP do roteador e portas críticas na rede...", { speak: "Re-auditando a segurança da sua rede." });
       res = await api("/api/security/vuln-audit", { method: "POST" });
-      const sc = res.house_score ?? "--";
-      if (av && av.finishAction) av.finishAction(sc >= 85 ? "success" : "warning", `Auditoria: Score ${sc}/100`, `Risco geral: ${res.overall_risk || "--"}.`, { speak: `Auditoria concluída. Pontuação da casa: ${sc} de 100.` });
+      const sc = Number(res.house_score ?? 0);
+      if (av && av.finishAction) av.finishAction(sc >= 85, `Auditoria: Score ${sc}/100`, `Risco geral: ${res.overall_risk || "--"}.`, { pose: sc >= 85 ? "success" : "warning", speak: `Auditoria concluída. Pontuação da casa: ${sc} de 100.` });
     } else if (kind === "optimize_dns") {
       if (av && av.runAction) av.runAction("analyzing", "Otimizando DNS AdGuard", "Aplicando Cloudflare Security São Paulo + cache 16 MB...", { speak: "Otimizando velocidade do DNS." });
       res = await api("/api/remediation/optimize-dns", { method: "POST" });
-      if (av && av.finishAction) av.finishAction("success", "DNS Otimizado", res.summary || "DNS acelerado.", { speak: "DNS otimizado com sucesso." });
+      if (av && av.finishAction) av.finishAction(true, "DNS Otimizado", res.summary || "DNS acelerado.", { pose: "success", speak: "DNS otimizado com sucesso." });
     } else if (kind === "ack_alerts") {
       if (av && av.runAction) av.runAction("analyzing", "Zerando alertas antigos", "Limpando alertas e eventos resolvidos...", { speak: "Zerando alertas antigos do painel." });
       res = await api("/api/remediation/ack-alerts", { method: "POST" });
-      if (av && av.finishAction) av.finishAction("success", "Alertas zerados", res.summary || "Alertas limpos.", { speak: "Alertas antigos zerados com sucesso." });
+      if (av && av.finishAction) av.finishAction(true, "Alertas zerados", res.summary || "Alertas limpos.", { pose: "success", speak: "Alertas antigos zerados com sucesso." });
+    } else if (kind === "dismiss_item" && payload && payload.item_id) {
+      res = await api("/api/remediation/dismiss", { method: "POST", body: JSON.stringify({ item_id: payload.item_id, days: payload.days || 7 }) });
+      toast(res.summary || "Aviso silenciado por 7 dias.", "ok");
+      if (av && av.finishAction) av.finishAction(true, "Aviso silenciado", res.summary || "Aviso físico ocultado por 7 dias.", { pose: "success", speak: "Aviso silenciado no painel." });
+    } else if (kind === "restore_dismissed") {
+      res = await api("/api/remediation/restore-dismissed", { method: "POST" });
+      toast(res.summary || "Avisos restaurados.", "ok");
     } else if (kind === "release_ip" && payload) {
       if (av && av.runAction) av.runAction("analyzing", `Liberando ${payload.ip || "aparelho"}`, "Removendo regras de quarentena UFW e DNS...", { speak: `Liberando o dispositivo ${payload.ip || ""} da quarentena.` });
       res = await api("/api/lan/quarantine/release", { method: "POST", body: JSON.stringify({ ip: payload.ip || "", mac: payload.mac || "" }) });
-      if (av && av.finishAction) av.finishAction("success", "Aparelho liberado", `${payload.ip || payload.mac} liberado da quarentena.`, { speak: `Dispositivo ${payload.ip || ""} liberado com sucesso.` });
+      if (av && av.finishAction) av.finishAction(true, "Aparelho liberado", `${payload.ip || payload.mac} liberado da quarentena.`, { pose: "success", speak: `Dispositivo ${payload.ip || ""} liberado com sucesso.` });
     }
     if (res && res.guide) {
       renderRemediationGuide(res.guide);
@@ -3299,7 +3310,7 @@ async function runRemediationAction(kind, payload = {}, btnEl = null) {
     }
     await refreshOverview();
   } catch (err) {
-    if (av && av.finishAction) av.finishAction("warning", "Falha na ação", err.message || "Erro ao executar correção.");
+    if (av && av.finishAction) av.finishAction(false, "Falha na ação", err.message || "Erro ao executar correção.", { pose: "warning" });
     showGlobalNotice(`Erro ao executar correção: ${err.message}`);
   } finally {
     if (btnEl) { btnEl.disabled = false; btnEl.textContent = origText; }

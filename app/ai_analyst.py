@@ -77,6 +77,56 @@ def _post_json(
         return json.loads(resp.read().decode("utf-8", errors="replace"))
 
 
+GEMINI_FALLBACK_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+]
+
+
+def _gemini_generate_with_fallback(
+    api_key: str,
+    primary_model: str,
+    payload: dict[str, Any],
+    timeout: int = 35,
+) -> tuple[str, dict[str, Any]]:
+    """Call Gemini generateContent with automatic retry + model fallback on transient 429/5xx/404."""
+    candidates: list[str] = []
+    for m in [primary_model or "gemini-3.5-flash-lite", *GEMINI_FALLBACK_MODELS]:
+        ms = (m or "").strip()
+        if ms and ms not in candidates:
+            candidates.append(ms)
+
+    last_exc: Exception | None = None
+    for idx, mdl in enumerate(candidates):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent?key={api_key}"
+        attempts = 2 if idx == 0 else 1
+        for att in range(attempts):
+            try:
+                data = _post_json(url, payload, timeout=timeout)
+                return mdl, data
+            except urllib.error.HTTPError as exc:
+                last_exc = exc
+                if exc.code in (429, 500, 502, 503, 504):
+                    if att + 1 < attempts:
+                        time.sleep(0.9)
+                        continue
+                    break
+                if exc.code == 404:
+                    break
+                raise
+            except Exception as exc:
+                last_exc = exc
+                if att + 1 < attempts:
+                    time.sleep(0.6)
+                    continue
+                break
+    if last_exc:
+        raise last_exc
+    raise RuntimeError("Nenhum modelo Gemini respondeu.")
+
+
 def ask_ai(prompt: str, context: str = "") -> dict[str, Any]:
     """Call configured AI provider with untrusted collected telemetry cleanly delimited."""
     s = load_settings()
@@ -103,15 +153,15 @@ def ask_ai(prompt: str, context: str = "") -> dict[str, Any]:
         if provider == "gemini":
             if not api_key:
                 return {"ok": False, "provider": provider, "text": "Chave de API do Gemini não configurada."}
-            mdl = model or "gemini-3.5-flash-lite"
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent?key={api_key}"
-            data = _post_json(
-                url,
-                {
+            mdl, data = _gemini_generate_with_fallback(
+                api_key=api_key,
+                primary_model=model or "gemini-3.5-flash-lite",
+                payload={
                     "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
                     "contents": [{"role": "user", "parts": [{"text": full_user}]}],
                     "generationConfig": {"temperature": 0.2, "maxOutputTokens": 2048},
                 },
+                timeout=35,
             )
             parts = data["candidates"][0]["content"].get("parts", [])
             text = "\n".join(p.get("text", "") for p in parts if p.get("text") and not p.get("thought"))
@@ -162,8 +212,14 @@ def ask_ai(prompt: str, context: str = "") -> dict[str, Any]:
 
         return {"ok": False, "provider": provider, "text": f"Provedor desconhecido: {provider}"}
     except urllib.error.HTTPError as exc:
-        err_body = exc.read().decode("utf-8", errors="replace")[:300]
-        return {"ok": False, "provider": provider, "text": f"Erro HTTP {exc.code}: {err_body}"}
+        if exc.code == 503:
+            return {"ok": False, "provider": provider, "text": "Os servidores de IA estão temporariamente sobrecarregados (HTTP 503). Tente novamente em alguns segundos."}
+        if exc.code == 429:
+            return {"ok": False, "provider": provider, "text": "Limite temporário de requisições da API atingido (HTTP 429). Aguarde alguns instantes e tente novamente."}
+        if exc.code in (401, 403):
+            return {"ok": False, "provider": provider, "text": f"Chave de API recusada pelo provedor {provider.upper()} (HTTP {exc.code}). Confira a chave em Configurações."}
+        err_body = exc.read().decode("utf-8", errors="replace")[:200]
+        return {"ok": False, "provider": provider, "text": f"Erro HTTP {exc.code} ao contatar {provider}: {err_body}"}
     except Exception as exc:
         return {"ok": False, "provider": provider, "text": f"Falha ao contatar provedor ({provider}): {exc}"}
 
@@ -501,11 +557,11 @@ def analyze_image_with_ai(jpeg_bytes: bytes, camera_name: str, custom_prompt: st
         )
     )
     b64 = base64.b64encode(jpeg_bytes).decode("ascii")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
     try:
-        data = _post_json(
-            url,
-            {
+        used_mdl, data = _gemini_generate_with_fallback(
+            api_key=api_key,
+            primary_model=model or "gemini-3.5-flash-lite",
+            payload={
                 "contents": [
                     {
                         "role": "user",
@@ -521,6 +577,6 @@ def analyze_image_with_ai(jpeg_bytes: bytes, camera_name: str, custom_prompt: st
         )
         parts = data["candidates"][0]["content"].get("parts", [])
         text = "\n".join(p.get("text", "") for p in parts if p.get("text") and not p.get("thought"))
-        return {"ok": True, "provider": "gemini", "model": model, "text": text.strip()}
+        return {"ok": True, "provider": "gemini", "model": used_mdl, "text": text.strip()}
     except Exception as exc:
         return {"ok": False, "provider": "gemini", "text": f"Falha na análise visual: {exc}"}

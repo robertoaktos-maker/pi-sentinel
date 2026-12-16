@@ -168,14 +168,13 @@ def run_auto_heal(ctx: dict[str, Any]) -> dict[str, Any]:
         warnings += 1
         steps.append({"item": "NAS USB", "status": "warn", "detail": str(exc)})
 
-    # 4. Refresh AdGuard DNS cache
+    # 4. Refresh AdGuard DNS cache (routine maintenance, not counted as broken-fix)
     lw = ctx.get("lan_watcher")
     if lw:
         try:
             ag = lw.get_adguard_client()
             if ag.clear_cache():
-                fixed += 1
-                steps.append({"item": "Cache DNS (AdGuard)", "status": "fixed", "detail": "Cache DNS limpo e atualizado."})
+                steps.append({"item": "Cache DNS (AdGuard)", "status": "ok", "detail": "Cache DNS limpo e atualizado."})
             lw.check_dns_once()
         except Exception as exc:
             warnings += 1
@@ -193,18 +192,41 @@ def run_auto_heal(ctx: dict[str, Any]) -> dict[str, Any]:
     except Exception:
         pass
 
-    # 6. Acknowledge resolved/non-critical stale alerts
+    # 6. Clear stale watch_critical + resolve service_down / non-critical alerts & timeline events
     try:
         with db.get_conn() as conn:
+            c_stale = conn.execute(
+                """
+                UPDATE lan_devices SET watch_critical = 0
+                WHERE watch_critical = 1
+                  AND (
+                    ip LIKE '192.168.1.%'
+                    OR ip LIKE 'fe80::%'
+                    OR EXISTS (SELECT 1 FROM quarantined_devices q WHERE LOWER(q.mac)=LOWER(lan_devices.mac) AND q.active=1)
+                  )
+                """
+            ).rowcount or 0
+            if c_stale:
+                fixed += 1
+                steps.append({"item": "Monitoramento crítico", "status": "fixed", "detail": f"{c_stale} aparelho(s) em quarentena/sub-rede antiga limpo(s)."})
+
+            svc_cond = "category = 'SYSTEM'" if warnings == 0 else "0=1"
             cur = conn.execute(
-                "UPDATE alerts SET acknowledged = 1 WHERE acknowledged = 0 AND severity IN ('info', 'low', 'medium')"
+                f"UPDATE alerts SET acknowledged = 1 WHERE acknowledged = 0 AND (severity IN ('info', 'low', 'medium') OR {svc_cond})"
             )
             acked = cur.rowcount or 0
-        if acked > 0:
+            tl_cur = conn.execute(
+                "UPDATE timeline_events SET status = 'resolved', situation = 'resolvido' "
+                "WHERE (status != 'resolved' OR situation != 'resolvido') "
+                "AND (severity IN ('info', 'low', 'medium', 'ok') OR (kind = 'service_down' AND ? = 0))",
+                (warnings,),
+            )
+            tl_res = tl_cur.rowcount or 0
+        if acked > 0 or tl_res > 0:
             fixed += 1
-            steps.append({"item": "Alertas informativos antigos", "status": "fixed", "detail": f"{acked} alerta(s) básico(s) marcado(s) como resolvido(s)."})
+            steps.append({"item": "Alertas e eventos resolvidos", "status": "fixed", "detail": f"{acked} alerta(s) e {tl_res} evento(s) limpo(s)."})
         else:
-            steps.append({"item": "Alertas informativos", "status": "ok", "detail": "Nenhum alerta básico acumulado."})
+            steps.append({"item": "Alertas e eventos", "status": "ok", "detail": "Nenhum alerta básico ou de serviço pendente."})
     except Exception:
         pass
 
@@ -247,6 +269,22 @@ def _fast_parse_command(text: str) -> dict[str, Any] | None:
             "reply": "Executando auto-reparo completo dos serviços, cache DNS, NAS USB e alertas do Pi-Sentinel.",
             "avatar_pose": "analyzing",
             "actions": [{"action": "auto_heal", "params": {}}],
+        }
+
+    # Clear / acknowledge alerts
+    if any(k in low for k in ("zerar alerta", "limpar alerta", "reconhecer alerta", "limpar aviso", "apagar alerta")):
+        return {
+            "reply": "Zerando todos os alertas e eventos pendentes do painel.",
+            "avatar_pose": "success",
+            "actions": [{"action": "clear_alerts", "params": {}}],
+        }
+
+    # Optimize DNS
+    if any(k in low for k in ("otimizar dns", "acelerar dns", "melhorar dns", "dns rapido", "dns rápido")):
+        return {
+            "reply": "Otimizando AdGuard Home com Cloudflare Security DoT/DoH (São Paulo) e cache de 16 MB.",
+            "avatar_pose": "analyzing",
+            "actions": [{"action": "optimize_dns", "params": {}}],
         }
 
     # Release / unblock IP
@@ -641,11 +679,22 @@ def execute_ai_command(command: str, ctx: dict[str, Any], requester_ip: str = ""
                     item_res = {"action": act, "ok": bool(r.get("ok")), "summary": f"💻 Pacote Wake-on-LAN enviado para {name_w} ({mac_w})."}
                     final_pose = "success"
 
+            elif act == "optimize_dns":
+                from .remediation_guide import optimize_adguard_dns_fast
+                opt = optimize_adguard_dns_fast()
+                item_res = {"action": act, "ok": bool(opt.get("ok", True)), "summary": f"⚡ {opt.get('summary', 'DNS otimizado.')}", "data": opt}
+                final_pose = "success"
+
             elif act == "clear_alerts":
                 with db.get_conn() as conn:
                     cur = conn.execute("UPDATE alerts SET acknowledged = 1 WHERE acknowledged = 0")
                     n = cur.rowcount or 0
-                item_res = {"action": act, "ok": True, "summary": f"🧹 {n} alerta(s) marcado(s) como reconhecido(s)."}
+                    cur_tl = conn.execute(
+                        "UPDATE timeline_events SET status = 'resolved', situation = 'resolvido' "
+                        "WHERE status != 'resolved' OR situation != 'resolvido'"
+                    )
+                    n_tl = cur_tl.rowcount or 0
+                item_res = {"action": act, "ok": True, "summary": f"🧹 {n} alerta(s) e {n_tl} evento(s) zerado(s) com sucesso."}
                 final_pose = "success"
 
             else:

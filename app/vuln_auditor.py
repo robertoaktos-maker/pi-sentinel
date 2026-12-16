@@ -363,7 +363,7 @@ class VulnerabilityAuditor:
             "latest": self.latest,
         }
 
-    def run_audit(self, trigger: str = "manual") -> dict[str, Any]:
+    def run_audit(self, trigger: str = "manual", emit_alert: bool = True) -> dict[str, Any]:
         if not self._lock.acquire(blocking=False):
             return {"ok": False, "error": "Uma auditoria de vulnerabilidades já está em andamento."}
         self.running = True
@@ -453,9 +453,9 @@ class VulnerabilityAuditor:
             self.latest = report
             self._save_cached(report)
 
-            # Emit timeline event + alert if critical/high exposure detected
+            # Emit timeline event + alert if critical/high exposure detected (skipped when caller suppresses duplicates)
             hhmm = datetime.now().strftime("%Hh%M")
-            if overall in ("critico", "alto"):
+            if emit_alert and overall in ("critico", "alto"):
                 title = f"Auditoria de vulnerabilidades ({hhmm}): risco {overall.upper()} — Score {house_score}/100"
                 details_lines = [f"UPnP Roteador: {upnp['summary']}"]
                 for r in (crit_devs + high_devs)[:5]:
