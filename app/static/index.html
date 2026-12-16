@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Pi-Sentinel — Monitoramento de Rede</title>
   <meta name="theme-color" content="#2454E6" />
-  <meta name="pi-ui-build" content="2026.12.16-v3.4" />
+  <meta name="pi-ui-build" content="2026.12.16-v3.5" />
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/png" href="/static/favicon.png?v=5.1" />
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=5.1" />
@@ -141,7 +141,7 @@
         <section class="view active" id="view-overview" aria-labelledby="title-overview">
           <header class="page-header">
             <div>
-              <h1 class="page-title" id="title-overview">Visão geral <span id="ui-version-badge" class="badge badge-info" style="font-size:11px;vertical-align:middle;margin-left:6px;">v3.4</span></h1>
+              <h1 class="page-title" id="title-overview">Visão geral <span id="ui-version-badge" class="badge badge-info" style="font-size:11px;vertical-align:middle;margin-left:6px;">v3.5</span></h1>
               <div class="page-meta">
                 <span id="ov-monitor-badge" class="badge badge-neutral">Carregando</span>
                 <span id="ov-last-update">Última atualização: --</span>
@@ -164,11 +164,12 @@
                   <span class="rem-title">🧭 Guia para Zerar Problemas da Rede</span>
                   <span class="badge badge-neutral" id="rem-count-badge">Analisando...</span>
                   <span class="badge badge-info" id="rem-score-badge">Score: --/100</span>
+                  <button class="badge badge-ok" type="button" id="btn-autoheal-toggle" onclick="toggleAutoHealer()" style="cursor:pointer;border:1px solid rgba(16,185,129,0.4);" title="Liga ou desliga o Piloto Automático de Auto-Cura (repara serviços, DNS e USB sozinho a cada 3 min)">🤖 Auto-Cura: ATIVA</button>
                 </div>
-                <div class="rem-subtitle" id="rem-subtitle">Orientação passo a passo de cada pendência real até chegar a 0 problemas.</div>
+                <div class="rem-subtitle" id="rem-subtitle">Piloto Automático corrige falhas sozinho a cada 3 min ou clique em Reparar Tudo Agora.</div>
               </div>
               <div class="rem-head-actions">
-                <button class="btn btn-sm" type="button" id="btn-rem-autofix" onclick="runRemediationAction('auto_fix')" style="background:linear-gradient(135deg,#0284c7,#059669);color:#fff;border-color:#0284c7;font-weight:700;">🛠️ Resolver automáticos</button>
+                <button class="btn btn-sm" type="button" id="btn-rem-autofix" onclick="runRemediationAction('auto_fix', {}, this)" style="background:linear-gradient(135deg,#0284c7,#059669);color:#fff;border-color:#0284c7;font-weight:700;">🛠️ Reparar Tudo Agora</button>
                 <button class="btn btn-sm" type="button" onclick="refreshRemediationGuide(true)">🔄 Reanalisar</button>
               </div>
             </div>
@@ -176,6 +177,7 @@
               <div class="rem-progress-track"><div class="rem-progress-fill" id="rem-progress-fill" style="width:0%"></div></div>
               <span class="rem-progress-label mono" id="rem-progress-label">--%</span>
             </div>
+            <div id="rem-repair-report" style="display:none;margin:10px 0 4px;padding:10px 12px;border-radius:10px;border:1px solid rgba(16,185,129,0.35);background:rgba(16,185,129,0.06);font-size:12.5px;"></div>
             <div id="rem-problems-list" class="rem-list">
               <div class="rem-loading">Carregando diagnóstico guiado da rede...</div>
             </div>
@@ -1206,7 +1208,7 @@
 
   <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=9.9"></script>
-  <script src="/static/avatar-agent.js?v=3.4"></script>
+  <script src="/static/app.js?v=10.0"></script>
+  <script src="/static/avatar-agent.js?v=3.5"></script>
 </body>
 </html>

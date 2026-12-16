@@ -3250,9 +3250,10 @@ function renderRemediationGuide(g) {
   if (fill) fill.style.width = `${Math.max(4, Math.min(100, pct))}%`;
   if (lbl) lbl.textContent = `${pct}%`;
   if (autoBtn) {
-    autoBtn.style.display = autoCnt > 0 || total > 0 ? "" : "none";
-    autoBtn.textContent = autoCnt > 0 ? `🛠️ Resolver automáticos (${autoCnt})` : "🛠️ Auto-Reparo + Re-auditar";
+    autoBtn.style.display = "";
+    autoBtn.textContent = autoCnt > 0 ? `🛠️ Reparar Tudo Agora (${autoCnt})` : "🛠️ Reparar Tudo Agora";
   }
+  renderAutoHealerBadge(g.auto_healer || state.overview?.auto_healer);
 
   const problems = Array.isArray(g.problems) ? g.problems : [];
   const dismissedCnt = Number(g.dismissed_count || 0);
@@ -3324,14 +3325,15 @@ async function runRemediationAction(kind, payload = {}, btnEl = null) {
   try {
     let res = null;
     if (kind === "auto_fix") {
-      if (av && av.runAction) av.runAction("analyzing", "Zerando problemas automáticos", "Executando Auto-Reparo, limpando alertas falsos e re-auditando a rede...", { speak: "Iniciando correção automática para zerar os problemas da rede." });
-      res = await api("/api/remediation/auto-fix", { method: "POST" });
-      const remCnt = res.guide ? res.guide.total_problems : 0;
-      if (av && av.finishAction) av.finishAction(true, "Correções aplicadas", res.summary || "Problemas automáticos resolvidos.", { pose: "success", speak: `Correções concluídas. Restam ${remCnt} pendências manuais.` });
+      if (av && av.runAction) av.runAction("analyzing", "Reparando sistema agora...", "Verificando e reparando serviços, DNS, NAS USB, câmeras, alertas e auditoria...", { speak: "Iniciando reparo real completo no Raspberry Pi." });
+      res = await api("/api/auto-heal/run", { method: "POST" });
+      renderRepairReport(res);
+      if (av && av.finishAction) av.finishAction(!!res.ok, res.fixed_count > 0 ? `Reparo concluído (${res.fixed_count} correção)` : "Sistema verificado e saudável", res.summary || "Reparo real concluído.", { pose: res.ok ? "success" : "warning", speak: res.summary || "Reparo concluído." });
     } else if (kind === "auto_heal") {
-      if (av && av.runAction) av.runAction("analyzing", "Auto-Reparo em andamento", "Verificando serviços, DNS, firewall e NAS USB...", { speak: "Executando auto-reparo completo." });
-      res = await api("/api/actions/auto-heal", { method: "POST" });
-      if (av && av.finishAction) av.finishAction(!!res.ok, "Auto-Reparo concluído", res.summary || "Serviços recuperados.", { pose: res.ok ? "success" : "warning", speak: res.summary || "Auto-reparo concluído." });
+      if (av && av.runAction) av.runAction("analyzing", "Auto-Reparo em andamento", "Verificando e reparando serviços, DNS, firewall e NAS USB...", { speak: "Executando reparo completo." });
+      res = await api("/api/auto-heal/run", { method: "POST" });
+      renderRepairReport(res);
+      if (av && av.finishAction) av.finishAction(!!res.ok, "Reparo concluído", res.summary || "Serviços recuperados.", { pose: res.ok ? "success" : "warning", speak: res.summary || "Reparo concluído." });
     } else if (kind === "vuln_audit") {
       if (av && av.runAction) av.runAction("analyzing", "Re-auditando vulnerabilidades", "Verificando UPnP do roteador e portas críticas na rede...", { speak: "Re-auditando a segurança da sua rede." });
       res = await api("/api/security/vuln-audit", { method: "POST" });
@@ -3369,4 +3371,61 @@ async function runRemediationAction(kind, payload = {}, btnEl = null) {
   } finally {
     if (btnEl) { btnEl.disabled = false; btnEl.textContent = origText; }
   }
+}
+
+function renderAutoHealerBadge(ah) {
+  const btn = document.getElementById("btn-autoheal-toggle");
+  const sub = document.getElementById("rem-subtitle");
+  if (!btn || !ah) return;
+  const on = Boolean(ah.enabled);
+  const mins = Math.max(1, Math.round((ah.interval_sec || 180) / 60));
+  btn.className = on ? "badge badge-ok" : "badge badge-neutral";
+  btn.textContent = on ? `🤖 Auto-Cura: ATIVA (${mins} min)` : "🤖 Auto-Cura: PAUSADA";
+  btn.dataset.enabled = on ? "1" : "0";
+  if (sub && ah.last_run_ts) {
+    sub.textContent = on
+      ? `Piloto Automático ativo (${mins} min) • Última checagem: ${ah.last_run_label} • ${ah.total_fixes || 0} reparo(s) automático(s) desde o boot.`
+      : `Piloto Automático pausado • Clique em "Reparar Tudo Agora" para consertar sob demanda.`;
+  }
+}
+
+async function toggleAutoHealer() {
+  const btn = document.getElementById("btn-autoheal-toggle");
+  if (!btn) return;
+  const cur = btn.dataset.enabled !== "0";
+  btn.disabled = true;
+  try {
+    const r = await api("/api/auto-heal/config", {
+      method: "POST",
+      body: JSON.stringify({ enabled: !cur }),
+    });
+    renderAutoHealerBadge(r.auto_healer);
+    toast(!cur ? "🤖 Piloto Automático de Auto-Cura ATIVADO!" : "🤖 Piloto Automático pausado (botão manual continua ativo).", "ok");
+  } catch (err) {
+    toast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function renderRepairReport(res) {
+  const box = document.getElementById("rem-repair-report");
+  if (!box || !res) return;
+  const steps = Array.isArray(res.steps) ? res.steps : [];
+  const rows = steps.map((st) => {
+    const ic = st.status === "fixed" ? "🛠️" : st.status === "ok" ? "✅" : "⚠️";
+    const col = st.status === "fixed" ? "#059669" : st.status === "warn" ? "#dc2626" : "inherit";
+    return `<div style="margin:2px 0;color:${col};">${ic} <strong>${esc(st.item)}:</strong> ${esc(st.detail)}</div>`;
+  }).join("");
+  box.style.display = "block";
+  box.style.borderColor = res.ok ? "rgba(16,185,129,0.45)" : "rgba(245,158,11,0.5)";
+  box.style.background = res.ok ? "rgba(16,185,129,0.07)" : "rgba(245,158,11,0.08)";
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+      <strong>${res.fixed_count > 0 ? `🛠️ Relatório de Reparo Real (${res.fixed_count} correção aplicada)` : "✅ Verificação Real Concluída (0 erros)"}</strong>
+      <button type="button" class="btn btn-sm" onclick="document.getElementById('rem-repair-report').style.display='none'">Fechar</button>
+    </div>
+    <div style="margin-bottom:6px;">${esc(res.summary || "")}</div>
+    <div style="padding-left:6px;border-left:2px solid rgba(56,189,248,0.4);">${rows}</div>
+  `;
 }

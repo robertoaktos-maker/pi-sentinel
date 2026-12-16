@@ -44,6 +44,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "quarantine_message": "O Pi-Sentinel, meu agente de Inteligência Artificial, identificou este dispositivo como não autorizado e bloqueou seu acesso à rede. Entre em contato com o administrador da rede para solicitar a liberação.",
     "backup_auto_enabled": True,
     "backup_daily_time": "03:00",
+    "auto_heal_enabled": True,
+    "auto_heal_interval_sec": 180,
     "daily_report_enabled": False,
     "daily_report_time": "09:00",
     "telegram_bot_interactive": True,

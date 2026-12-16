@@ -64,6 +64,7 @@ from .honeypot import LanHoneypot
 from .quarantine import DEFAULT_QUARANTINE_MSG, QuarantineManager, deep_xray_device
 from .vuln_auditor import VulnerabilityAuditor
 from .ai_actions import execute_ai_command, run_auto_heal
+from .auto_healer import AutoHealerDaemon
 from .remediation_guide import (
     build_remediation_guide,
     dismiss_remediation_item,
@@ -324,10 +325,12 @@ async def lifespan(_app: FastAPI):
     focus_manager.start()
     internet_quality.start()
     scheduler.start()
+    auto_healer.start()
     telegram_bot.start()
     threading.Thread(target=reprocess_events, daemon=True).start()
     yield
     telegram_bot.stop()
+    auto_healer.stop()
     scheduler.stop()
     internet_quality.stop()
     focus_manager.stop()
@@ -342,7 +345,7 @@ async def lifespan(_app: FastAPI):
     wifi_wids.stop()
 
 
-UI_BUILD = "2026.12.16-v3.4"
+UI_BUILD = "2026.12.16-v3.5"
 
 
 app = FastAPI(
@@ -853,6 +856,7 @@ def _build_overview_payload() -> dict[str, Any]:
         "quarantine": quarantine_manager.status(),
         "arp_guard": arp_guard.status(),
         "vuln_audit": vuln_auditor.status(),
+        "auto_healer": auto_healer.status(),
         "telegram_bot": telegram_bot.status(),
         "alexa": alexa_status(),
         "login_guard": get_login_guard_status(),
@@ -1281,22 +1285,49 @@ def _ai_action_ctx() -> dict[str, Any]:
         "internet_quality": internet_quality,
         "focus_manager": focus_manager,
         "service_monitor": service_monitor,
+        "auto_healer": auto_healer,
     }
+
+
+auto_healer = AutoHealerDaemon(_ai_action_ctx)
+
+
+class AutoHealConfigReq(BaseModel):
+    enabled: bool | None = None
+    interval_sec: int | None = None
+
+
+@app.get("/api/auto-heal/status")
+def api_auto_heal_status():
+    return auto_healer.status()
+
+
+@app.post("/api/auto-heal/config")
+def api_auto_heal_config(body: AutoHealConfigReq):
+    st = auto_healer.set_config(enabled=body.enabled, interval_sec=body.interval_sec)
+    return {"ok": True, "auto_healer": st}
+
+
+@app.post("/api/auto-heal/run")
+def api_auto_heal_run():
+    res = auto_healer.run_repair(source="manual", include_vuln_audit=True)
+    return {**res, "guide": build_remediation_guide(_ai_action_ctx())}
 
 
 @app.post("/api/actions/auto-heal")
 def api_actions_auto_heal():
-    return run_auto_heal(_ai_action_ctx())
+    return auto_healer.run_repair(source="manual", include_vuln_audit=False)
 
 
 @app.get("/api/remediation")
 def api_remediation_guide():
-    return build_remediation_guide(_ai_action_ctx())
+    return {**build_remediation_guide(_ai_action_ctx()), "auto_healer": auto_healer.status()}
 
 
 @app.post("/api/remediation/auto-fix")
 def api_remediation_auto_fix():
-    return run_remediation_autofix(_ai_action_ctx())
+    res = auto_healer.run_repair(source="manual", include_vuln_audit=True)
+    return {**res, "guide": {**build_remediation_guide(_ai_action_ctx()), "auto_healer": auto_healer.status()}}
 
 
 @app.post("/api/remediation/optimize-dns")

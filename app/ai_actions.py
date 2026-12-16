@@ -524,7 +524,8 @@ def execute_ai_command(command: str, ctx: dict[str, Any], requester_ip: str = ""
 
         try:
             if act == "auto_heal":
-                r = run_auto_heal(ctx)
+                ah = ctx.get("auto_healer")
+                r = ah.run_repair(source="ai_action", include_vuln_audit=False) if ah else run_auto_heal(ctx)
                 item_res = {"action": act, "ok": r["ok"], "summary": r["summary"], "data": r}
                 final_pose = "success" if r["ok"] else "warning"
 
