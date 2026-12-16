@@ -1637,13 +1637,15 @@ async function scanLanNow() {
 async function loadDns() {
   document.getElementById("dns-ext-link").href = `http://${state.ip}:3000`;
   try {
-    const [d, svcs, focus] = await Promise.all([
+    const [d, svcs, focus, rules] = await Promise.all([
       api("/api/dns/events"),
       api("/api/dns/services").catch(() => null),
       api("/api/dns/focus").catch(() => null),
+      api("/api/dns/rules").catch(() => null),
     ]);
     state.dnsData = d;
     state.dnsServices = svcs;
+    state.dnsRules = rules;
     const st = d.stats || {};
     const total = st.num_dns_queries || 0;
     const blocked = st.num_blocked_filtering || 0;
@@ -1663,6 +1665,7 @@ async function loadDns() {
     renderDnsServices();
     renderDnsFocus(focus);
     renderDnsAnomalies(d.anomalies || []);
+    renderDnsCustomRules(rules);
     renderDnsTable();
   } catch (err) {
     showGlobalNotice("Falha ao consultar dados de DNS.");
@@ -1828,10 +1831,60 @@ function renderDnsTable() {
         <span class="badge ${r.badgeClass}">${esc(r.label)}</span>
         <div class="cell-secondary">${esc(r.detail)}</div>
       </td>
-      <td class="num">
-        <button class="btn btn-sm btn-danger" type="button" onclick="blockDomain('${esc(r.domain)}')">Bloquear</button>
+      <td class="num" style="white-space:nowrap;">
+        ${r.blocked
+          ? `<button class="btn btn-sm btn-primary" type="button" onclick="allowDomain('${esc(r.domain)}')" title="Adicionar à lista de sites liberados (Whitelist)">✅ Liberar</button>`
+          : `<button class="btn btn-sm btn-danger" type="button" onclick="blockDomain('${esc(r.domain)}')">Bloquear</button>`}
       </td>
     </tr>`).join("");
+}
+
+function renderDnsCustomRules(rules) {
+  const bar = document.getElementById("dns-custom-rules-bar");
+  if (!bar) return;
+  const allowed = (rules && Array.isArray(rules.allowed)) ? rules.allowed : [];
+  const blocked = (rules && Array.isArray(rules.blocked)) ? rules.blocked : [];
+  if (!allowed.length && !blocked.length) {
+    bar.style.display = "none";
+    bar.innerHTML = "";
+    return;
+  }
+  bar.style.display = "block";
+  const chips = [
+    ...allowed.map((x) => `<span class="badge badge-ok" style="display:inline-flex;align-items:center;gap:6px;margin:2px 4px 2px 0;">✅ ${esc(x.domain)} <button type="button" onclick="removeCustomDnsRule('${esc(x.rule)}','${esc(x.domain)}')" style="background:none;border:none;color:inherit;cursor:pointer;font-weight:700;padding:0 2px;" title="Remover regra">✕</button></span>`),
+    ...blocked.map((x) => `<span class="badge badge-crit" style="display:inline-flex;align-items:center;gap:6px;margin:2px 4px 2px 0;">🚫 ${esc(x.domain)} <button type="button" onclick="removeCustomDnsRule('${esc(x.rule)}','${esc(x.domain)}')" style="background:none;border:none;color:inherit;cursor:pointer;font-weight:700;padding:0 2px;" title="Remover bloqueio">✕</button></span>`),
+  ].join("");
+  bar.innerHTML = `<div style="font-size:12px;font-weight:600;margin-bottom:5px;color:var(--text-secondary);">Regras manuais ativas (Whitelist &amp; Bloqueios):</div><div>${chips}</div>`;
+}
+
+async function allowDomain(dom) {
+  const input = document.getElementById("dns-block-input");
+  const target = (dom || input?.value || "").trim().toLowerCase();
+  if (!target) {
+    toast("Informe um domínio para liberar (ex.: s.click.aliexpress.com).", "err");
+    return;
+  }
+  try {
+    const r = await api("/api/dns/allow", { method: "POST", body: JSON.stringify({ domain: target }) });
+    toast(`✅ Site liberado na Whitelist: ${r.domain || target}`, "ok");
+    if (input && !dom) input.value = "";
+    if (r.rules) renderDnsCustomRules(r.rules);
+    loadDns();
+    refreshOverview();
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+async function removeCustomDnsRule(rule, label) {
+  try {
+    const r = await api("/api/dns/allow", { method: "POST", body: JSON.stringify({ domain: rule, remove: true }) });
+    toast(`Regra removida para ${label || rule}.`, "ok");
+    if (r.rules) renderDnsCustomRules(r.rules);
+    loadDns();
+  } catch (err) {
+    toast(err.message, "err");
+  }
 }
 
 async function blockDomain(dom) {
@@ -3137,6 +3190,7 @@ async function runHomeVulnAudit() {
   wrapAsync("runPortAudit", "analyzing", "Auditando 17 portas TCP...", "Verificando exposição de portas na LAN...", "Auditoria de portas concluída!");
   wrapAsync("runDeepXray", "analyzing", "Executando Raio-X profundo...", "Analisando TTL, MAC, portas e histórico DNS...", "Raio-X do dispositivo pronto!");
   wrapAsync("blockDomain", "anomaly", "Bloqueando domínio DNS...", (d) => `Adicionando ${d || "domínio"} às regras do AdGuard Home...`, (r, d) => `Domínio ${d || ""} bloqueado!`, "anomaly");
+  wrapAsync("allowDomain", "analyzing", "Liberando site na Whitelist...", (d) => `Adicionando ${d || "site"} às exceções do AdGuard Home...`, (r, d) => `Site ${d || ""} liberado!`, "success");
   wrapAsync("startFocusTimer", "analyzing", "Ativando Modo Foco...", (m) => `Bloqueando distrações por ${m || 60} minutos no AdGuard...`, "Modo Foco ativado!");
   wrapAsync("cancelFocusTimer", "analyzing", "Desativando Modo Foco...", "Restaurando acesso normal aos serviços...", "Modo Foco encerrado!");
   wrapAsync("runBackupNow", "analyzing", "Executando backup...", "Gravando banco e configurações no NAS USB...", "Backup concluído com sucesso!");

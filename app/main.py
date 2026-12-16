@@ -342,7 +342,7 @@ async def lifespan(_app: FastAPI):
     wifi_wids.stop()
 
 
-UI_BUILD = "2026.12.16-v3.3"
+UI_BUILD = "2026.12.16-v3.4"
 
 
 app = FastAPI(
@@ -721,7 +721,12 @@ def _compute_posture(
 
     open_events = [e for e in events if e.get("situation") != "resolvido" and e.get("status") != "resolved"]
     open_sec_crit = [e for e in open_events if e.get("category") == "seguranca" and e.get("severity") == "critical"]
-    open_avail_down = [e for e in open_events if e.get("category") == "disponibilidade"]
+    open_avail_down = [
+        e for e in open_events
+        if e.get("category") == "disponibilidade"
+        and e.get("kind") != "speedtest_low"
+        and e.get("entity_type") != "wan_speed"
+    ]
     open_inv = [e for e in open_events if e.get("category") == "inventario"]
     investigating_lan = sum(1 for d in devices if int(d.get("trusted", 0)) == -1)
     pending_lan = sum(1 for d in devices if int(d.get("trusted", 0)) == 0)
@@ -1649,6 +1654,52 @@ def api_dns_block(body: BlockDomainReq):
         return {"ok": True, **res}
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Falha ao comunicar com AdGuard: {exc}")
+
+
+class AllowDomainReq(BaseModel):
+    domain: str
+    remove: bool = False
+
+
+@app.get("/api/dns/rules")
+def api_dns_rules():
+    try:
+        res = lan_watcher.get_adguard_client().list_custom_rules()
+        return {"online": True, **res}
+    except Exception:
+        return {"online": False, "allowed": [], "blocked": [], "total": 0}
+
+
+@app.post("/api/dns/allow")
+def api_dns_allow(body: AllowDomainReq):
+    try:
+        cli = lan_watcher.get_adguard_client()
+        if body.remove:
+            res = cli.remove_user_rule(body.domain)
+            return {"ok": True, **res, "rules": cli.list_custom_rules()}
+        res = cli.allow_domain(body.domain)
+        dom = res.get("domain") or body.domain.strip().lower()
+        hhmm = datetime.now().strftime("%Hh%M")
+        db.add_timeline_event(
+            kind="dns_block",
+            severity="ok",
+            title=f"Site liberado (Whitelist): {dom}",
+            question=f"Exceção aplicada no AdGuard às {hhmm} para não bloquear {dom}.",
+            evidence={"dominio": dom, "regra": res.get("rule", "")},
+            entity_type="domain",
+            entity_id=dom,
+            status="resolved",
+            source_id=f"tl_manual_allow_{dom}",
+            dedupe_seconds=30,
+            sensor="operator_action",
+            category="disponibilidade",
+            confidence="confirmado",
+            impact=f"Domínio {dom} liberado na lista de exceções do DNS local.",
+            situation="resolvido",
+        )
+        return {"ok": True, **res, "rules": cli.list_custom_rules()}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Falha ao liberar domínio no AdGuard: {exc}")
 
 
 @app.get("/api/wifi/aps")

@@ -722,7 +722,7 @@
           </div>
 
           <form class="sa-act-form" id="sa-act-form">
-            <input class="sa-act-input" id="sa-act-input" type="text" placeholder="Ex.: corrigir erros | bloquear ip 192.168.0.25 | liberar todos | bloquear tiktok.com" autocomplete="off" />
+            <input class="sa-act-input" id="sa-act-input" type="text" placeholder="Ex.: corrigir erros | liberar site s.click.aliexpress.com | bloquear ip 192.168.0.25" autocomplete="off" />
             <button class="sa-act-run-btn" id="sa-act-submit" type="submit">⚡ Executar</button>
           </form>
 

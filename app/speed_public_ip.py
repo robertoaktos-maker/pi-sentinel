@@ -288,12 +288,13 @@ class InternetQualityManager:
             if min_dl > 0 and dl < min_dl:
                 now = int(time.time())
                 hhmm = datetime.now().strftime("%Hh%M")
+                severe_drop = dl < min(min_dl, 80.0) if is_gigabit else dl < min(min_dl, 25.0)
                 title = f"Velocidade da internet abaixo do esperado: {dl} Mbps"
                 ev = db.add_timeline_event(
-                    kind="service_down",
-                    severity="high",
+                    kind="speedtest_low",
+                    severity="high" if severe_drop else "medium",
                     title=title,
-                    question=f"Download medido às {hhmm} foi {dl} Mbps (Upload {ul} Mbps, Ping {ping_ms} ms) — mínimo configurado: {min_dl} Mbps.",
+                    question=f"Download medido às {hhmm} foi {dl} Mbps (Upload {ul} Mbps, Ping {ping_ms} ms) — referência configurada: {min_dl} Mbps.",
                     evidence={
                         "download_mbps": dl,
                         "upload_mbps": ul,
@@ -303,34 +304,35 @@ class InternetQualityManager:
                     },
                     entity_type="wan_speed",
                     entity_id="speedtest",
-                    status="open",
+                    status="open" if severe_drop else "resolved",
                     source_id=f"speed_low_{datetime.now().strftime('%Y%m%d%H')}",
                     dedupe_seconds=3600,
                     sensor="speedtest_monitor",
                     category="disponibilidade",
                     confidence="confirmado",
-                    impact=f"Velocidade de download degradada ({dl} Mbps < {min_dl} Mbps).",
-                    situation="em_analise",
+                    impact=f"Velocidade de download abaixo da meta ({dl} Mbps < {min_dl} Mbps).",
+                    situation="em_analise" if severe_drop else "resolvido",
                 )
-                alert = db.add_alert(
-                    category="WAN",
-                    severity="high",
-                    title=title,
-                    details=f"Download: {dl} Mbps | Upload: {ul} Mbps | Ping: {ping_ms} ms (mínimo: {min_dl} Mbps).",
-                    source_id=f"speed_low_{datetime.now().strftime('%Y%m%d%H')}",
-                    dedupe_seconds=3600,
-                )
-                if alert:
-                    alert.update({
-                        "event_category": "disponibilidade",
-                        "confidence": "confirmado",
-                        "impact": "Lentidão detectada no link da operadora.",
-                        "situation": "em_analise",
-                        "next_action": "Repita o teste e verifique se há downloads pesados na rede ou instabilidade na operadora.",
-                        "last_verification": f"Teste executado às {fmt_ts(now)}.",
-                        "timeline_event_id": ev["id"] if ev else None,
-                    })
-                    self._emit(alert)
+                if severe_drop:
+                    alert = db.add_alert(
+                        category="WAN",
+                        severity="high",
+                        title=title,
+                        details=f"Download: {dl} Mbps | Upload: {ul} Mbps | Ping: {ping_ms} ms (mínimo: {min_dl} Mbps).",
+                        source_id=f"speed_low_{datetime.now().strftime('%Y%m%d%H')}",
+                        dedupe_seconds=3600,
+                    )
+                    if alert:
+                        alert.update({
+                            "event_category": "disponibilidade",
+                            "confidence": "confirmado",
+                            "impact": "Lentidão severa detectada no link da operadora.",
+                            "situation": "em_analise",
+                            "next_action": "Repita o teste e verifique se há downloads pesados na rede ou instabilidade na operadora.",
+                            "last_verification": f"Teste executado às {fmt_ts(now)}.",
+                            "timeline_event_id": ev["id"] if ev else None,
+                        })
+                        self._emit(alert)
 
             return {"ok": True, "result": row}
         except Exception as exc:

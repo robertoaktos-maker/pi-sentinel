@@ -53,7 +53,7 @@ BENIGN_HEURISTIC_SUFFIXES = (
     "github.com", "githubusercontent.com", "google.com", "youtube.com",
     "ytimg.com", "ggpht.com", "globo.com", "uol.com.br", "mercadolivre.com.br",
     "ifood.com.br", "amplitude.com", "sentry.io", "aws.dev", "capcutstatic.com", "mux.com", "tiktokcdn.com", "byteoversea.com",
-    "run.app", "googlevideo.com", "azure.net", "azurefd.net", "azureedge.net", "datadoghq.com", "online-metrix.net", "pangle.io", "nu.international", "nubank.com.br", "mercadopago.com", "mercadolibre.com", "tiktokv.com", "tiktok.com", "doubleclick.net", "googlesyndication.com", "crashlytics.com", "app-measurement.com", "firebaseio.com", "cdn-apple.com", "whatsapp.com", "fb.com", "fbsbx.com", "office365.com", "bing.com", "live.net", "xbox.com", "akamai.net", "akamaized.net", "fastly.com", "jsdelivr.net", "unpkg.com", "docker.io", "npmjs.org", "pypi.org", "gvt3.com", "snapchat.com", "byteoversea.com", "ibytedtos.com", "tiktokcdn-us.com", "scorecardresearch.com",
+    "run.app", "googlevideo.com", "azure.net", "azurefd.net", "azureedge.net", "datadoghq.com", "datadoghq.eu", "online-metrix.net", "pangle.io", "nu.international", "nubank.com.br", "mercadopago.com", "mercadolibre.com", "tiktokv.com", "tiktok.com", "doubleclick.net", "googlesyndication.com", "crashlytics.com", "app-measurement.com", "firebaseio.com", "cdn-apple.com", "whatsapp.com", "fb.com", "fbsbx.com", "office365.com", "bing.com", "live.net", "xbox.com", "akamai.net", "akamaized.net", "fastly.com", "jsdelivr.net", "unpkg.com", "docker.io", "npmjs.org", "pypi.org", "gvt3.com", "snapchat.com", "ibytedtos.com", "tiktokcdn-us.com", "scorecardresearch.com", "yamaexchange.com", "userpilot.io", "clarity.ms", "criteo.com", "taboola.com", "outbrain.com", "adsrvr.org", "pubmatic.com", "rubiconproject.com", "openx.net", "adnxs.com",
 )
 
 def score_domain(domain: str) -> tuple[float, list[str]]:
@@ -169,7 +169,55 @@ class AdGuardClient:
         removed = len(rules) - len(cleaned)
         if removed > 0:
             self._request("POST", "/control/filtering/set_rules", {"rules": cleaned})
+            self.clear_cache()
         return {"blocked": False, "removed": removed, "rule": rule, "total_user_rules": len(cleaned)}
+
+    def allow_domain(self, domain: str) -> dict[str, Any]:
+        """Whitelist a domain in AdGuard Home (@@||domain^$important) and clear any conflicting block."""
+        domain = re.sub(r"^https?://", "", (domain or "").strip().lower()).split("/")[0].split(":")[0].lstrip(".")
+        filt = self._request("GET", "/control/filtering/status")
+        rules: list[str] = list(filt.get("user_rules") or [])
+        block_rule = f"||{domain}^"
+        allow_rule = f"@@||{domain}^$important"
+        rules = [
+            r for r in rules
+            if r.strip().lower() not in (block_rule, f"@@||{domain}^")
+        ]
+        if allow_rule not in rules:
+            rules.append(allow_rule)
+        self._request("POST", "/control/filtering/set_rules", {"rules": rules})
+        self.clear_cache()
+        return {"allowed": True, "domain": domain, "rule": allow_rule, "total_user_rules": len(rules)}
+
+    def remove_user_rule(self, rule_or_domain: str) -> dict[str, Any]:
+        raw = (rule_or_domain or "").strip().lower()
+        dom = re.sub(r"^https?://", "", raw).split("/")[0].split(":")[0].lstrip(".")
+        filt = self._request("GET", "/control/filtering/status")
+        rules: list[str] = list(filt.get("user_rules") or [])
+        targets = {raw, f"||{dom}^", f"@@||{dom}^", f"@@||{dom}^$important"}
+        cleaned = [r for r in rules if r.strip().lower() not in targets]
+        removed = len(rules) - len(cleaned)
+        if removed > 0:
+            self._request("POST", "/control/filtering/set_rules", {"rules": cleaned})
+            self.clear_cache()
+        return {"removed": removed, "total_user_rules": len(cleaned)}
+
+    def list_custom_rules(self) -> dict[str, Any]:
+        filt = self._request("GET", "/control/filtering/status")
+        rules: list[str] = list(filt.get("user_rules") or [])
+        allowed: list[dict[str, str]] = []
+        blocked: list[dict[str, str]] = []
+        for r in rules:
+            s = r.strip()
+            if not s or s.startswith("!") or "$dnsrewrite=" in s or "$client=" in s:
+                continue
+            m_allow = re.match(r"^@@\|\|([^/^$]+)\^", s, re.I)
+            m_block = re.match(r"^\|\|([^/^$]+)\^", s, re.I)
+            if m_allow:
+                allowed.append({"domain": m_allow.group(1).lower(), "rule": s})
+            elif m_block:
+                blocked.append({"domain": m_block.group(1).lower(), "rule": s})
+        return {"allowed": allowed, "blocked": blocked, "total": len(allowed) + len(blocked)}
 
     def get_blocked_services(self) -> dict[str, Any]:
         """Get currently blocked service IDs from AdGuard Home (v0.107.30+ / v1.x)."""
@@ -558,7 +606,7 @@ class LanAndDnsWatcher:
                         entity_id=domain,
                         status="resolved",
                         source_id=f"tl_threat_{cli}_{domain}",
-                        dedupe_seconds=900,
+                        dedupe_seconds=43200,
                         sensor="adguard_threat_shield",
                         category="seguranca",
                         confidence="confirmado",
@@ -571,9 +619,13 @@ class LanAndDnsWatcher:
                         title=title,
                         details=details,
                         source_id=f"threat_{cli}_{domain}",
-                        dedupe_seconds=900,
+                        dedupe_seconds=43200,
                     )
                     if alert:
+                        try:
+                            db.acknowledge_alert(int(alert["id"]))
+                        except Exception:
+                            pass
                         alert.update({
                             "event_category": "seguranca",
                             "confidence": "confirmado",
@@ -586,27 +638,16 @@ class LanAndDnsWatcher:
                     continue
 
                 score, reasons = score_domain(domain)
+                blocked = reason_ag.startswith("Filtered")
                 is_malware_block = reason_ag in (
                     "FilteredSafeBrowsing",
                     "FilteredBlackList",
-                ) and score >= 2.5
+                ) and score >= 4.5
 
                 if score >= 6.5 or is_malware_block:
                     reason_txt = "; ".join(reasons) if reasons else reason_ag
-                    blocked = reason_ag.startswith("Filtered")
                     hhmm = datetime.now().strftime("%Hh%M")
                     db.add_dns_event(cli, domain, reason_txt, score, blocked=blocked)
-                    alert = db.add_alert(
-                        category="DNS",
-                        severity="high" if score >= 7.5 else "medium",
-                        title=f"Domínio DNS suspeito às {hhmm}: {domain}",
-                        details=(
-                            f"Cliente: {cli}\nDomínio: {domain}\nScore heurístico: {score:.1f}/10\n"
-                            f"Motivos: {reason_txt}\nStatus AdGuard: {reason_ag or 'Permitido'}"
-                        ),
-                        source_id=f"dns_{domain}",
-                        dedupe_seconds=3600,
-                    )
                     db.add_timeline_event(
                         kind="dns_block" if blocked else "dns_suspicious",
                         severity="high" if score >= 7.5 else "medium",
@@ -623,14 +664,26 @@ class LanAndDnsWatcher:
                         entity_id=domain,
                         status="resolved" if blocked else "open",
                         source_id=f"tl_dns_{domain}",
-                        dedupe_seconds=3600,
+                        dedupe_seconds=43200 if blocked else 3600,
                         sensor="adguard_dns_watcher",
                         category="seguranca",
                         confidence="confirmado" if blocked else "suspeito",
                         impact=f"Consulta DNS originada do IP {cli}.",
                         situation="resolvido" if blocked else "em_analise",
                     )
-                    self._emit(alert)
+                    if not blocked:
+                        alert = db.add_alert(
+                            category="DNS",
+                            severity="high" if score >= 7.5 else "medium",
+                            title=f"Domínio DNS suspeito às {hhmm}: {domain}",
+                            details=(
+                                f"Cliente: {cli}\nDomínio: {domain}\nScore heurístico: {score:.1f}/10\n"
+                                f"Motivos: {reason_txt}\nStatus AdGuard: {reason_ag or 'Permitido'}"
+                            ),
+                            source_id=f"dns_{domain}",
+                            dedupe_seconds=3600,
+                        )
+                        self._emit(alert)
         except (urllib.error.URLError, Exception):
             self.adguard_online = False
         self.last_dns_check = int(time.time())

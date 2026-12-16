@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Pi-Sentinel — Monitoramento de Rede</title>
   <meta name="theme-color" content="#2454E6" />
-  <meta name="pi-ui-build" content="2026.12.16-v3.3" />
+  <meta name="pi-ui-build" content="2026.12.16-v3.4" />
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/png" href="/static/favicon.png?v=5.1" />
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=5.1" />
@@ -141,7 +141,7 @@
         <section class="view active" id="view-overview" aria-labelledby="title-overview">
           <header class="page-header">
             <div>
-              <h1 class="page-title" id="title-overview">Visão geral <span id="ui-version-badge" class="badge badge-info" style="font-size:11px;vertical-align:middle;margin-left:6px;">v3.3</span></h1>
+              <h1 class="page-title" id="title-overview">Visão geral <span id="ui-version-badge" class="badge badge-info" style="font-size:11px;vertical-align:middle;margin-left:6px;">v3.4</span></h1>
               <div class="page-meta">
                 <span id="ov-monitor-badge" class="badge badge-neutral">Carregando</span>
                 <span id="ov-last-update">Última atualização: --</span>
@@ -556,11 +556,13 @@
           <section class="panel">
             <div class="panel-head">
               <h2 class="section-title">Consultas e bloqueios</h2>
-              <div class="inline-form">
-                <input class="input" id="dns-block-input" type="text" placeholder="dominio.exemplo.com" aria-label="Domínio para bloquear" style="width:220px;" onkeydown="if(event.key==='Enter') blockDomain()" />
+              <div class="inline-form" style="flex-wrap:wrap;gap:6px;">
+                <input class="input" id="dns-block-input" type="text" placeholder="dominio.exemplo.com" aria-label="Domínio para bloquear ou liberar" style="width:220px;" onkeydown="if(event.key==='Enter') blockDomain()" />
+                <button class="btn btn-primary" type="button" onclick="allowDomain()" title="Adicionar site à Whitelist (não bloquear no AdGuard)">✅ Liberar site</button>
                 <button class="btn btn-danger" type="button" onclick="blockDomain()">Bloquear domínio</button>
               </div>
             </div>
+            <div id="dns-custom-rules-bar" style="display:none;padding:10px 14px;border-bottom:1px solid var(--border);background:rgba(36,84,230,0.04);"></div>
             <div class="toolbar">
               <div class="search-wrap">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
@@ -1204,7 +1206,7 @@
 
   <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=9.8"></script>
-  <script src="/static/avatar-agent.js?v=3.3"></script>
+  <script src="/static/app.js?v=9.9"></script>
+  <script src="/static/avatar-agent.js?v=3.4"></script>
 </body>
 </html>

@@ -46,6 +46,7 @@ Ações permitidas (use SOMENTE estas):
 - "quarantine_ip": {"target": "IP ou MAC ou nome do aparelho", "reason": "motivo curto"} -> Coloca o dispositivo em Quarentena (UFW + Micro-DNS + Portal Cativo).
 - "release_ip": {"target": "IP ou MAC ou nome ou 'todos'"} -> Libera da quarentena.
 - "block_domain": {"domain": "exemplo.com"} -> Bloqueia domínio no AdGuard Home.
+- "allow_domain": {"domain": "exemplo.com"} -> Libera (adiciona à Whitelist) um domínio bloqueado no AdGuard Home.
 - "start_focus": {"minutes": 60} -> Ativa Modo Foco (bloqueia redes sociais/distrações).
 - "stop_focus": {} -> Cancela Modo Foco.
 - "run_vuln_audit": {} -> Roda Auditoria de Vulnerabilidades da casa (UPnP + portas PCs/câmeras/IoT).
@@ -286,6 +287,17 @@ def _fast_parse_command(text: str) -> dict[str, Any] | None:
             "avatar_pose": "analyzing",
             "actions": [{"action": "optimize_dns", "params": {}}],
         }
+
+    # Release / allow domain (Whitelist in AdGuard) — when a domain is present and not a private LAN IP
+    if any(k in low for k in ("liberar site", "liberar dominio", "liberar domínio", "desbloquear site", "desbloquear dominio", "desbloquear domínio", "whitelist", "permitir site", "permitir dominio", "permitir domínio")) and not IPV4_RE.search(raw):
+        m_dom = DOMAIN_RE.search(low)
+        if m_dom:
+            dom = m_dom.group(1).lower()
+            return {
+                "reply": f"Liberando o domínio {dom} na lista de exceções (Whitelist) do AdGuard Home.",
+                "avatar_pose": "success",
+                "actions": [{"action": "allow_domain", "params": {"domain": dom}}],
+            }
 
     # Release / unblock IP
     if any(k in low for k in ("liberar", "desbloquear", "tirar da quarentena", "remover quarentena")):
@@ -567,6 +579,12 @@ def execute_ai_command(command: str, ctx: dict[str, Any], requester_ip: str = ""
                 dom = str(params.get("domain") or "").strip().lower()
                 r = lw.get_adguard_client().block_domain(dom)
                 item_res = {"action": act, "ok": True, "summary": f"🌐 Domínio {dom} bloqueado no AdGuard Home.", "data": r}
+                final_pose = "success"
+
+            elif act == "allow_domain":
+                dom = str(params.get("domain") or "").strip().lower()
+                r = lw.get_adguard_client().allow_domain(dom)
+                item_res = {"action": act, "ok": True, "summary": f"✅ Domínio {dom} liberado na Whitelist do AdGuard Home (sem bloquear mais).", "data": r}
                 final_pose = "success"
 
             elif act == "start_focus":
