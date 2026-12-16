@@ -152,7 +152,7 @@ def _handle_new_alert(alert: dict[str, Any]) -> None:
     threading.Thread(target=worker, daemon=True).start()
 
 
-lan_watcher = LanAndDnsWatcher(on_alert=_handle_new_alert)
+lan_watcher = LanAndDnsWatcher(on_alert=_handle_new_alert, on_quarantine_ip_drift=lambda m, ip: quarantine_manager.sync_quarantined_ip(m, ip))
 wifi_wids = PassiveWifiWIDS(on_alert=_handle_new_alert)
 service_monitor = ServiceHealthMonitor(
     get_wids_status=wifi_wids.status,
@@ -1332,6 +1332,16 @@ def api_quarantine_config(body: QuarantineConfigReq):
     if updates:
         save_settings(updates)
     return {"ok": True, "quarantine": quarantine_manager.status()}
+
+
+class QuarantineReleaseReq(BaseModel):
+    ip: str = ""
+    mac: str = ""
+
+
+@app.post("/api/lan/quarantine/release")
+def api_lan_quarantine_release(body: QuarantineReleaseReq):
+    return quarantine_manager.release_device(mac=body.mac, ip=body.ip)
 
 
 @app.post("/api/lan/devices/{mac}/quarantine")

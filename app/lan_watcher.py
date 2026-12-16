@@ -52,7 +52,8 @@ BENIGN_HEURISTIC_SUFFIXES = (
     "pages.dev", "workers.dev", "cloudflareinsights.com", "cloudflare.com",
     "github.com", "githubusercontent.com", "google.com", "youtube.com",
     "ytimg.com", "ggpht.com", "globo.com", "uol.com.br", "mercadolivre.com.br",
-    "ifood.com.br", "amplitude.com", "sentry.io", "aws.dev",
+    "ifood.com.br", "amplitude.com", "sentry.io", "aws.dev", "capcutstatic.com", "mux.com", "tiktokcdn.com", "byteoversea.com",
+    "run.app", "googlevideo.com", "azure.net", "azurefd.net", "azureedge.net", "datadoghq.com", "online-metrix.net", "pangle.io", "nu.international", "nubank.com.br", "mercadopago.com", "mercadolibre.com", "tiktokv.com", "tiktok.com", "doubleclick.net", "googlesyndication.com", "crashlytics.com", "app-measurement.com", "firebaseio.com", "cdn-apple.com", "whatsapp.com", "fb.com", "fbsbx.com", "office365.com", "bing.com", "live.net", "xbox.com", "akamai.net", "akamaized.net", "fastly.com", "jsdelivr.net", "unpkg.com", "docker.io", "npmjs.org", "pypi.org", "gvt3.com", "snapchat.com", "byteoversea.com", "ibytedtos.com", "tiktokcdn-us.com", "scorecardresearch.com",
 )
 
 def score_domain(domain: str) -> tuple[float, list[str]]:
@@ -247,8 +248,13 @@ class AdGuardClient:
 class LanAndDnsWatcher:
     """Background watcher for LAN ARP devices and AdGuard DNS anomalies."""
 
-    def __init__(self, on_alert: Callable[[dict[str, Any]], None] | None = None) -> None:
+    def __init__(
+        self,
+        on_alert: Callable[[dict[str, Any]], None] | None = None,
+        on_quarantine_ip_drift: Callable[[str, str], Any] | None = None,
+    ) -> None:
         self.on_alert = on_alert
+        self.on_quarantine_ip_drift = on_quarantine_ip_drift
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._baseline_done = False
@@ -324,6 +330,11 @@ class LanAndDnsWatcher:
         existing_count = len(db.list_lan_devices())
         is_initial = existing_count == 0 and not self._baseline_done
 
+        active_quar_map = {
+            (q.get("mac") or "").strip().lower(): (q.get("ip") or "").strip()
+            for q in db.list_quarantined_devices(active_only=True)
+            if q.get("mac")
+        }
         for mac, (ip, vendor) in found.items():
             host = _resolve_hostname(ip)
             dev, is_new = db.upsert_lan_device(
@@ -333,6 +344,11 @@ class LanAndDnsWatcher:
                 vendor=vendor,
                 default_trusted=1 if is_initial else 0,
             )
+            if mac in active_quar_map and ip and active_quar_map[mac] != ip and self.on_quarantine_ip_drift:
+                try:
+                    self.on_quarantine_ip_drift(mac, ip)
+                except Exception:
+                    pass
             if is_new and not is_initial:
                 hhmm = datetime.now().strftime("%Hh%M")
                 priv_mac = is_private_mac(mac)
@@ -564,14 +580,14 @@ class LanAndDnsWatcher:
                     "FilteredBlackList",
                 ) and score >= 2.5
 
-                if score >= 4.5 or is_malware_block:
+                if score >= 6.5 or is_malware_block:
                     reason_txt = "; ".join(reasons) if reasons else reason_ag
                     blocked = reason_ag.startswith("Filtered")
                     hhmm = datetime.now().strftime("%Hh%M")
                     db.add_dns_event(cli, domain, reason_txt, score, blocked=blocked)
                     alert = db.add_alert(
                         category="DNS",
-                        severity="high" if score >= 6.0 else "medium",
+                        severity="high" if score >= 7.5 else "medium",
                         title=f"Domínio DNS suspeito às {hhmm}: {domain}",
                         details=(
                             f"Cliente: {cli}\nDomínio: {domain}\nScore heurístico: {score:.1f}/10\n"
@@ -582,7 +598,7 @@ class LanAndDnsWatcher:
                     )
                     db.add_timeline_event(
                         kind="dns_block" if blocked else "dns_suspicious",
-                        severity="high" if score >= 6.0 else "medium",
+                        severity="high" if score >= 7.5 else "medium",
                         title=f"{'Consulta DNS bloqueada' if blocked else 'Domínio DNS suspeito'}: {domain}",
                         question=f"Consulta partiu de {cli} às {hhmm}. Sinal observado: {reason_txt}.",
                         evidence={
@@ -653,9 +669,11 @@ class LanAndDnsWatcher:
             dev_label = dev.get("notes") or dev.get("hostname") or dev.get("vendor") or cli
             top_doms = [f"{d} ({c}x)" for d, c in (per_client_domains.get(cli) or Counter()).most_common(5)]
 
-            is_spike = (prev_ema is not None and total >= 120 and total >= max(prev_ema * 4.0, 120)) or total >= 260
+            if cli in ("192.168.0.1", "fe80::1", "127.0.0.1", "::1"):
+                continue
+            is_spike = (prev_ema is not None and total >= 300 and total >= max(prev_ema * 5.0, 300)) or total >= 600
             blocked_cnt = per_client_blocked.get(cli, 0)
-            is_block_burst = blocked_cnt >= 30
+            is_block_burst = blocked_cnt >= 250
 
             if is_spike or is_block_burst:
                 kind_tag = "block_burst" if is_block_burst else "spike"

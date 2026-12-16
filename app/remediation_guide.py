@@ -337,7 +337,7 @@ def build_remediation_guide(ctx: dict[str, Any] | None = None) -> dict[str, Any]
     for cam in cams:
         if not cam.get("enabled", 1):
             continue
-        cam2, reachable = sync_camera_ip_by_mac(cam, timeout=0.9)
+        cam2, reachable = sync_camera_ip_by_mac(cam, timeout=1.6)
         if not reachable:
             problems.append({
                 "id": f"cam_offline_{cam2['id']}",

@@ -934,6 +934,37 @@ class QuarantineManager:
             "portal_url": f"http://{_get_local_pi_ip()}/quarentena?preview=1",
         }
 
+    def sync_quarantined_ip(self, mac: str, new_ip: str) -> dict[str, Any]:
+        """Follow a quarantined MAC when DHCP assigns it a new IP after Wi-Fi reconnect."""
+        mac_l = (mac or "").strip().lower()
+        new_ip_s = (new_ip or "").strip()
+        if not mac_l or not _is_valid_lan_ipv4(new_ip_s):
+            return {"ok": False, "skipped": True}
+        q_row = db.get_quarantined_device(mac_l)
+        if not q_row or not q_row.get("active"):
+            return {"ok": False, "skipped": True}
+        old_ip = (q_row.get("ip") or "").strip()
+        if old_ip == new_ip_s:
+            return {"ok": True, "changed": False}
+        pi_ip = _get_local_pi_ip()
+        gw_ip = _get_gateway_ip()
+        if new_ip_s in (pi_ip, gw_ip, "127.0.0.1"):
+            return {"ok": False, "error": "Protected IP"}
+        with self._lock:
+            if _is_valid_lan_ipv4(old_ip):
+                self._ufw_apply(old_ip, block=False, mac="")
+                self._adguard_apply(old_ip, block=False, mac="")
+            ufw_res = self._ufw_apply(new_ip_s, block=True, mac=mac_l)
+            ag_res = self._adguard_apply(new_ip_s, block=True, mac=mac_l)
+            db.set_quarantine_device(
+                mac_l,
+                new_ip_s,
+                reason=q_row.get("reason") or "Quarentena ativa (IP atualizado via DHCP)",
+                source=q_row.get("source") or "manual",
+                active=True,
+            )
+        return {"ok": True, "changed": True, "mac": mac_l, "old_ip": old_ip, "new_ip": new_ip_s, "ufw": ufw_res, "adguard": ag_res}
+
     def release_device(self, *, mac: str, ip: str = "") -> dict[str, Any]:
         mac_l = (mac or "").strip().lower()
         q_row = db.get_quarantined_device(mac_l) if mac_l else None
