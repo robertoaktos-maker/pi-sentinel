@@ -124,7 +124,7 @@ class AdGuardClient:
             headers["Authorization"] = f"Basic {token}"
         return headers
 
-    def _request(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
+    def _request(self, method: str, path: str, body: dict[str, Any] | None = None, timeout: float = 6) -> Any:
         data = json.dumps(body).encode("utf-8") if body is not None else None
         headers = self._headers()
         if data is not None:
@@ -132,9 +132,13 @@ class AdGuardClient:
         req = urllib.request.Request(
             f"{self.base_url}{path}", data=data, headers=headers, method=method
         )
-        with urllib.request.urlopen(req, timeout=6) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace").strip()
-            return json.loads(raw) if raw else {}
+            if not raw:
+                return {}
+            if raw[0] in ("{", "["):
+                return json.loads(raw)
+            return {"raw": raw}
 
     def status(self) -> dict[str, Any]:
         return self._request("GET", "/control/status")
@@ -218,6 +222,64 @@ class AdGuardClient:
             elif m_block:
                 blocked.append({"domain": m_block.group(1).lower(), "rule": s})
         return {"allowed": allowed, "blocked": blocked, "total": len(allowed) + len(blocked)}
+
+    DOH_BYPASS_URL = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/doh.txt"
+    DOH_BYPASS_NAME = "Pi-Sentinel Anti-Bypass DNS (DoH/DoT/DoQ)"
+
+    def get_doh_bypass_status(self) -> dict[str, Any]:
+        filt = self._request("GET", "/control/filtering/status")
+        for f in filt.get("filters") or []:
+            if (f.get("url") or "").strip() == self.DOH_BYPASS_URL:
+                return {
+                    "online": True,
+                    "installed": True,
+                    "enabled": bool(f.get("enabled")),
+                    "rules_count": int(f.get("rules_count") or 0),
+                    "name": f.get("name") or self.DOH_BYPASS_NAME,
+                }
+        return {
+            "online": True,
+            "installed": False,
+            "enabled": False,
+            "rules_count": 0,
+            "name": self.DOH_BYPASS_NAME,
+        }
+
+    def set_doh_bypass(self, enable: bool) -> dict[str, Any]:
+        st = self.get_doh_bypass_status()
+        if enable:
+            if not st["installed"]:
+                self._request(
+                    "POST",
+                    "/control/filtering/add_url",
+                    {"name": self.DOH_BYPASS_NAME, "url": self.DOH_BYPASS_URL, "whitelist": False},
+                    timeout=35,
+                )
+            elif not st["enabled"]:
+                self._request(
+                    "POST",
+                    "/control/filtering/set_url",
+                    {
+                        "url": self.DOH_BYPASS_URL,
+                        "whitelist": False,
+                        "data": {"name": st["name"], "url": self.DOH_BYPASS_URL, "enabled": True},
+                    },
+                    timeout=15,
+                )
+        else:
+            if st["installed"] and st["enabled"]:
+                self._request(
+                    "POST",
+                    "/control/filtering/set_url",
+                    {
+                        "url": self.DOH_BYPASS_URL,
+                        "whitelist": False,
+                        "data": {"name": st["name"], "url": self.DOH_BYPASS_URL, "enabled": False},
+                    },
+                    timeout=15,
+                )
+        self.clear_cache()
+        return self.get_doh_bypass_status()
 
     def get_blocked_services(self) -> dict[str, Any]:
         """Get currently blocked service IDs from AdGuard Home (v0.107.30+ / v1.x)."""

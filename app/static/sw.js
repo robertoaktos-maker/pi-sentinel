@@ -1,5 +1,5 @@
 /* Pi-Sentinel Minimal PWA Service Worker (images/fonts only; HTML/JS/CSS always live from Pi) */
-const CACHE_NAME = "pi-sentinel-static-v19";
+const CACHE_NAME = "pi-sentinel-static-v20";
 const STATIC_ASSETS = [
   "/static/logo.png",
   "/static/favicon.png",

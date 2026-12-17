@@ -1638,15 +1638,17 @@ async function scanLanNow() {
 async function loadDns() {
   document.getElementById("dns-ext-link").href = `http://${state.ip}:3000`;
   try {
-    const [d, svcs, focus, rules] = await Promise.all([
+    const [d, svcs, focus, rules, dohGuard] = await Promise.all([
       api("/api/dns/events"),
       api("/api/dns/services").catch(() => null),
       api("/api/dns/focus").catch(() => null),
       api("/api/dns/rules").catch(() => null),
+      api("/api/dns/doh-guard").catch(() => null),
     ]);
     state.dnsData = d;
     state.dnsServices = svcs;
     state.dnsRules = rules;
+    state.dnsDohGuard = dohGuard;
     const st = d.stats || {};
     const total = st.num_dns_queries || 0;
     const blocked = st.num_blocked_filtering || 0;
@@ -1665,6 +1667,7 @@ async function loadDns() {
     document.getElementById("dns-stat-suspicious").textContent = (d.events || []).length;
     renderDnsServices();
     renderDnsFocus(focus);
+    renderDohBypassGuard(dohGuard);
     renderDnsAnomalies(d.anomalies || []);
     renderDnsCustomRules(rules);
     renderDnsTable();
@@ -1707,6 +1710,47 @@ async function cancelFocusTimer() {
     loadDns();
   } catch (err) {
     toast(err.message, "err");
+  }
+}
+
+function renderDohBypassGuard(st) {
+  const badge = document.getElementById("dns-doh-badge");
+  const btn = document.getElementById("btn-doh-guard-toggle");
+  if (!badge || !btn) return;
+  const on = Boolean(st && st.enabled);
+  const rulesCnt = Number((st && st.rules_count) || 0);
+  badge.className = on ? "badge badge-ok" : "badge badge-neutral";
+  badge.textContent = on ? `ATIVO (${rulesCnt.toLocaleString("pt-BR")} servidores bloqueados)` : "DESATIVADO";
+  btn.dataset.enabled = on ? "1" : "0";
+  btn.className = on ? "btn btn-sm btn-danger" : "btn btn-sm btn-primary";
+  btn.textContent = on ? "🔓 Desativar Anti-Bypass" : "🔒 Ativar Anti-Bypass";
+}
+
+async function toggleDohBypassGuard() {
+  const btn = document.getElementById("btn-doh-guard-toggle");
+  if (!btn) return;
+  const currentlyOn = btn.dataset.enabled === "1";
+  const next = !currentlyOn;
+  btn.disabled = true;
+  btn.textContent = next ? "Ativando..." : "Desativando...";
+  try {
+    const r = await api("/api/dns/doh-guard", {
+      method: "POST",
+      body: JSON.stringify({ enabled: next }),
+    });
+    state.dnsDohGuard = r;
+    renderDohBypassGuard(r);
+    toast(
+      next
+        ? `🔒 Anti-Bypass DNS ATIVADO (${(r.rules_count || 0).toLocaleString("pt-BR")} servidores DoH/DoT bloqueados)!`
+        : "🔓 Anti-Bypass DNS desativado.",
+      "ok"
+    );
+  } catch (err) {
+    toast(err.message, "err");
+    renderDohBypassGuard(state.dnsDohGuard);
+  } finally {
+    btn.disabled = false;
   }
 }
 

@@ -345,7 +345,7 @@ async def lifespan(_app: FastAPI):
     wifi_wids.stop()
 
 
-UI_BUILD = "2026.12.16-v3.7"
+UI_BUILD = "2026.12.16-v3.8"
 
 
 app = FastAPI(
@@ -1753,6 +1753,45 @@ def api_dns_block(body: BlockDomainReq):
 class AllowDomainReq(BaseModel):
     domain: str
     remove: bool = False
+
+
+class DohGuardReq(BaseModel):
+    enabled: bool
+
+
+@app.get("/api/dns/doh-guard")
+def api_dns_doh_guard_get():
+    try:
+        return lan_watcher.get_adguard_client().get_doh_bypass_status()
+    except Exception:
+        return {"online": False, "installed": False, "enabled": False, "rules_count": 0}
+
+
+@app.post("/api/dns/doh-guard")
+def api_dns_doh_guard_set(body: DohGuardReq):
+    try:
+        st = lan_watcher.get_adguard_client().set_doh_bypass(bool(body.enabled))
+        hhmm = datetime.now().strftime("%Hh%M")
+        db.add_timeline_event(
+            kind="dns_block",
+            severity="ok",
+            title=f"Anti-Bypass DNS (DoH/DoT) {'ativado' if body.enabled else 'desativado'}",
+            question=f"Proteção contra fuga de DNS criptografado alterada pelo operador às {hhmm}.",
+            evidence={"ativo": bool(body.enabled), "regras": st.get("rules_count", 0)},
+            entity_type="dns_guard",
+            entity_id="doh_bypass",
+            status="resolved",
+            source_id=f"tl_doh_guard_{int(time.time())}",
+            dedupe_seconds=10,
+            sensor="operator_action",
+            category="seguranca",
+            confidence="confirmado",
+            impact="Bloqueia servidores DNS criptografados externos (DoH/DoT) para forçar o uso do Pi-Sentinel." if body.enabled else "Proteção Anti-Bypass DNS pausada pelo operador.",
+            situation="resolvido",
+        )
+        return {"ok": True, **st}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Falha ao configurar Anti-Bypass DNS no AdGuard: {exc}")
 
 
 @app.get("/api/dns/rules")
