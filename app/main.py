@@ -345,7 +345,7 @@ async def lifespan(_app: FastAPI):
     wifi_wids.stop()
 
 
-UI_BUILD = "2026.12.16-v3.6"
+UI_BUILD = "2026.12.16-v3.7"
 
 
 app = FastAPI(
@@ -1157,15 +1157,12 @@ def _build_pi_health_history_payload(hours: int = 24) -> dict[str, Any]:
     if uv_now:
         power_level = "crit"
         power_verdict = f"Subtensão ATIVA agora ({th_hex}) — abaixo de 4,63V"
-    elif uv_cnt > 0:
-        power_level = "warn"
-        power_verdict = f"Estável agora, mas houve subtensão em {uv_cnt}/{total} amostras ({uv_pct}%)"
-    elif uv_past:
-        power_level = "info"
-        power_verdict = f"5V estável agora (apenas marca histórica {th_hex} de boot)"
     else:
         power_level = "ok"
-        power_verdict = f"Fonte 5V 100% estável ({th_hex}) — 0 subtensões"
+        if uv_cnt > 0:
+            power_verdict = f"5V normalizado agora — tensão estável (histórico: {uv_cnt} pico(s) na janela {hours}h)"
+        else:
+            power_verdict = "Fonte 5V normalizada e estável — sem subtensão"
 
     return {
         "ok": True,

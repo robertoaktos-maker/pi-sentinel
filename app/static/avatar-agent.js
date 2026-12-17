@@ -505,7 +505,7 @@
     const chips = [];
     if (svcTotal) chips.push(`Serviços ${svcOnline}/${svcTotal}`);
     if (sys.temp_c != null) chips.push(`${sys.temp_c}°C`);
-    if (sys.throttled_hex) chips.push(sys.throttled_hex);
+    chips.push(sys.undervoltage_now ? `⚠️ 5V Baixo (${sys.throttled_hex || "0x50005"})` : "⚡ 5V OK");
     if (sp.download_mbps != null) chips.push(`↓${sp.download_mbps} Mbps`);
     box.innerHTML = chips.map((c) => `<span class="sa-chip">${escHtml(c)}</span>`).join("");
 

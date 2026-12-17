@@ -3463,7 +3463,9 @@ async function samplePiHealthNow() {
     renderPiHealthChart(data);
     const cur = data.current || {};
     const hex = cur.throttled_hex || "0x0";
-    toast(`⚡ Medido: ${cur.temp_c ?? "--"}°C • RAM ${cur.mem_used_mb ?? "--"}/${cur.mem_total_mb ?? "--"} MB • Energia ${hex}`, cur.undervoltage_now ? "err" : "ok");
+    toast(`⚡ Medido: ${cur.temp_c ?? "--"}°C • RAM ${cur.mem_used_mb ?? "--"}/${cur.mem_total_mb ?? "--"} MB • ${cur.undervoltage_now ? "Subtensão (" + hex + ")" : "5V Normalizado"}`, cur.undervoltage_now ? "err" : "ok");
+    refreshRemediationGuide(true);
+    refreshOverview();
   } catch (err) {
     toast(err.message, "err");
   } finally {
@@ -3485,26 +3487,23 @@ function renderPiHealthChart(data) {
   const samples = Array.isArray(data.samples) ? data.samples : [];
 
   if (badge) {
-    const lvl = sm.power_level || "info";
-    badge.className = lvl === "ok" ? "badge badge-ok" : lvl === "crit" ? "badge badge-crit" : lvl === "warn" ? "badge badge-warn" : "badge badge-info";
-    badge.textContent = lvl === "crit"
+    const isCrit = Boolean(cur.undervoltage_now) || sm.power_level === "crit";
+    badge.className = isCrit ? "badge badge-crit" : "badge badge-ok";
+    badge.textContent = isCrit
       ? `⚠️ Subtensão ATIVA (${sm.throttled_hex || "0x50005"})`
-      : lvl === "ok"
-        ? `⚡ 5V Estável (${sm.throttled_hex || "0x0"})`
-        : lvl === "warn"
-          ? `⚠️ ${sm.undervoltage_samples} queda(s) 5V (${sm.undervoltage_pct}%)`
-          : `⚡ 5V OK agora (${sm.throttled_hex || "0x50000"})`;
+      : "⚡ 5V Normalizado";
   }
   if (verdictEl) verdictEl.textContent = sm.power_verdict || "";
   if (sumTxt) sumTxt.textContent = `${sm.total_samples || 0} amostra(s) • Janela ${data.hours || 24}h`;
 
   const ramPctNow = cur.mem_total_mb ? Math.round((cur.mem_used_mb / cur.mem_total_mb) * 100) : 0;
   if (kpis) {
+    const uvActive = Boolean(cur.undervoltage_now);
     kpis.innerHTML = `
       <span class="badge badge-neutral">🌡️ Atual: <strong>${cur.temp_c ?? "--"}°C</strong> (mín ${sm.min_temp ?? "--"}° / máx ${sm.max_temp ?? "--"}°)</span>
       <span class="badge badge-neutral">🧠 RAM: <strong>${cur.mem_used_mb ?? "--"}/${cur.mem_total_mb ?? "--"} MB (${ramPctNow}%)</strong></span>
       <span class="badge badge-neutral">⚙️ Carga CPU: <strong>${cur.load_1m ?? "--"}</strong></span>
-      <span class="badge ${sm.undervoltage_samples > 0 ? "badge-warn" : "badge-ok"}">🔌 Subtensão (${data.hours || 24}h): <strong>${sm.undervoltage_samples || 0}/${sm.total_samples || 0} (${sm.undervoltage_pct ?? 0}%)</strong></span>
+      <span class="badge ${uvActive ? "badge-crit" : "badge-ok"}">🔌 Energia 5V: <strong>${uvActive ? "Subtensão ativa agora" : "Normalizada"}</strong></span>
     `;
   }
 
