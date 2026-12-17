@@ -351,11 +351,66 @@ class SystemHealthAndSecurityGuard:
         self._updates_ts = now
         return res
 
+    def sample_pi_health_now(self) -> dict[str, Any]:
+        """Collect and persist live Raspberry Pi temperature, RAM, CPU load, and 5V throttled flags."""
+        temp_c: float | None = None
+        try:
+            temp_c = round(int(Path("/sys/class/thermal/thermal_zone0/temp").read_text().strip()) / 1000.0, 1)
+        except Exception:
+            pass
+
+        mem_total = 0
+        mem_avail = 0
+        try:
+            for line in Path("/proc/meminfo").read_text().splitlines():
+                if line.startswith("MemTotal:"):
+                    mem_total = int(line.split()[1]) // 1024
+                elif line.startswith("MemAvailable:"):
+                    mem_avail = int(line.split()[1]) // 1024
+        except Exception:
+            pass
+        mem_used = max(0, mem_total - mem_avail)
+
+        load_1m: float | None = None
+        try:
+            load_1m = round(float(Path("/proc/loadavg").read_text().split()[0]), 2)
+        except Exception:
+            pass
+
+        th_hex = "0x0"
+        uv_now = False
+        th_now = False
+        try:
+            p = subprocess.run(["vcgencmd", "get_throttled"], capture_output=True, text=True, timeout=2, check=False)
+            out = (p.stdout or "").strip()
+            if "=" in out:
+                th_hex = out.split("=", 1)[1].strip()
+                val = int(th_hex, 16)
+                uv_now = bool(val & 0x1)
+                th_now = bool(val & 0x4)
+        except Exception:
+            pass
+
+        return db.add_pi_health_sample(
+            temp_c=temp_c,
+            ram_used_mb=mem_used,
+            ram_total_mb=mem_total,
+            load_1m=load_1m,
+            throttled_hex=th_hex,
+            undervoltage_now=uv_now,
+            throttled_now=th_now,
+        )
+
     def _loop(self) -> None:
-        time.sleep(8)
+        time.sleep(5)
         self._check_cold_boot()
+        last_sample = 0.0
         while not self._stop.is_set():
             try:
+                now_m = time.monotonic()
+                if now_m - last_sample >= 115.0:
+                    self.sample_pi_health_now()
+                    last_sample = now_m
                 self._check_hardware_and_disks()
                 self._check_ssh_bruteforce()
             except Exception:

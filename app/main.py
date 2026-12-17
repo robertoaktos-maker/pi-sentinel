@@ -345,7 +345,7 @@ async def lifespan(_app: FastAPI):
     wifi_wids.stop()
 
 
-UI_BUILD = "2026.12.16-v3.5"
+UI_BUILD = "2026.12.16-v3.6"
 
 
 app = FastAPI(
@@ -1131,6 +1131,72 @@ def api_security_arp_approve():
     if not res.get("ok"):
         raise HTTPException(status_code=400, detail=res.get("error", "Falha ao aprovar gateway"))
     return res
+
+
+def _build_pi_health_history_payload(hours: int = 24) -> dict[str, Any]:
+    hours = max(1, min(168, int(hours or 24)))
+    samples = db.list_pi_health_samples(hours=hours, max_points=240)
+    if not samples:
+        health_guard.sample_pi_health_now()
+        samples = db.list_pi_health_samples(hours=hours, max_points=240)
+    cur = _get_system_metrics()
+    temps = [float(s["temp_c"]) for s in samples if s.get("temp_c") is not None]
+    ram_pcts = [
+        round((int(s["ram_used_mb"]) / max(1, int(s["ram_total_mb"]))) * 100.0, 1)
+        for s in samples
+        if s.get("ram_total_mb")
+    ]
+    uv_cnt = sum(1 for s in samples if s.get("undervoltage_now"))
+    th_cnt = sum(1 for s in samples if s.get("throttled_now"))
+    total = len(samples)
+    uv_pct = round((uv_cnt / max(1, total)) * 100.0, 1)
+    th_hex = str(cur.get("throttled_hex") or "0x0")
+    uv_now = bool(cur.get("undervoltage_now"))
+    uv_past = bool(cur.get("undervoltage_past"))
+
+    if uv_now:
+        power_level = "crit"
+        power_verdict = f"Subtensão ATIVA agora ({th_hex}) — abaixo de 4,63V"
+    elif uv_cnt > 0:
+        power_level = "warn"
+        power_verdict = f"Estável agora, mas houve subtensão em {uv_cnt}/{total} amostras ({uv_pct}%)"
+    elif uv_past:
+        power_level = "info"
+        power_verdict = f"5V estável agora (apenas marca histórica {th_hex} de boot)"
+    else:
+        power_level = "ok"
+        power_verdict = f"Fonte 5V 100% estável ({th_hex}) — 0 subtensões"
+
+    return {
+        "ok": True,
+        "hours": hours,
+        "current": cur,
+        "summary": {
+            "total_samples": total,
+            "min_temp": round(min(temps), 1) if temps else cur.get("temp_c"),
+            "max_temp": round(max(temps), 1) if temps else cur.get("temp_c"),
+            "avg_temp": round(sum(temps) / len(temps), 1) if temps else cur.get("temp_c"),
+            "max_ram_pct": round(max(ram_pcts), 1) if ram_pcts else 0.0,
+            "undervoltage_samples": uv_cnt,
+            "throttled_samples": th_cnt,
+            "undervoltage_pct": uv_pct,
+            "throttled_hex": th_hex,
+            "power_level": power_level,
+            "power_verdict": power_verdict,
+        },
+        "samples": samples,
+    }
+
+
+@app.get("/api/system/health-history")
+def api_system_health_history(hours: int = 24):
+    return _build_pi_health_history_payload(hours=hours)
+
+
+@app.post("/api/system/health-sample")
+def api_system_health_sample(hours: int = 24):
+    health_guard.sample_pi_health_now()
+    return _build_pi_health_history_payload(hours=hours)
 
 
 @app.get("/api/system/security")

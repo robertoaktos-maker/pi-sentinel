@@ -365,6 +365,7 @@ async function refreshOverview() {
     }
     state.overview = ov;
     refreshRemediationGuide(false);
+    refreshPiHealthChart(false);
     state.events = tl.events || [];
     if (sla) {
       if (slaHours === 168) state.wanSla7d = sla;
@@ -3428,4 +3429,147 @@ function renderRepairReport(res) {
     <div style="margin-bottom:6px;">${esc(res.summary || "")}</div>
     <div style="padding-left:6px;border-left:2px solid rgba(56,189,248,0.4);">${rows}</div>
   `;
+}
+
+/* ==================== PI 3B HEALTH & 5V POWER 24H CHART (v3.6) ==================== */
+let _piHealthHours = 24;
+let _piHealthLastFetch = 0;
+
+function setPiHealthHours(hours, btn) {
+  _piHealthHours = Number(hours || 24);
+  document.querySelectorAll("#pi-health-tabs .filter-btn").forEach((b) => b.classList.remove("active"));
+  if (btn) btn.classList.add("active");
+  refreshPiHealthChart(true);
+}
+
+async function refreshPiHealthChart(force = false) {
+  const now = Date.now();
+  if (!force && now - _piHealthLastFetch < 25000) return;
+  _piHealthLastFetch = now;
+  const svg = document.getElementById("ov-pi-health-svg");
+  if (!svg) return;
+  try {
+    const data = await api(`/api/system/health-history?hours=${_piHealthHours}`);
+    renderPiHealthChart(data);
+  } catch (_) {}
+}
+
+async function samplePiHealthNow() {
+  const btn = document.getElementById("btn-pi-sample-now");
+  if (btn) { btn.disabled = true; btn.textContent = "Medindo..."; }
+  try {
+    const data = await api(`/api/system/health-sample?hours=${_piHealthHours}`, { method: "POST" });
+    _piHealthLastFetch = Date.now();
+    renderPiHealthChart(data);
+    const cur = data.current || {};
+    const hex = cur.throttled_hex || "0x0";
+    toast(`⚡ Medido: ${cur.temp_c ?? "--"}°C • RAM ${cur.mem_used_mb ?? "--"}/${cur.mem_total_mb ?? "--"} MB • Energia ${hex}`, cur.undervoltage_now ? "err" : "ok");
+  } catch (err) {
+    toast(err.message, "err");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "⚡ Medir Agora"; }
+  }
+}
+
+function renderPiHealthChart(data) {
+  const svg = document.getElementById("ov-pi-health-svg");
+  const badge = document.getElementById("pi-power-badge");
+  const kpis = document.getElementById("pi-health-kpis");
+  const sumTxt = document.getElementById("pi-health-summary-txt");
+  const verdictEl = document.getElementById("pi-power-verdict-line");
+  const axis = document.getElementById("ov-pi-health-axis");
+  if (!svg || !data) return;
+
+  const cur = data.current || {};
+  const sm = data.summary || {};
+  const samples = Array.isArray(data.samples) ? data.samples : [];
+
+  if (badge) {
+    const lvl = sm.power_level || "info";
+    badge.className = lvl === "ok" ? "badge badge-ok" : lvl === "crit" ? "badge badge-crit" : lvl === "warn" ? "badge badge-warn" : "badge badge-info";
+    badge.textContent = lvl === "crit"
+      ? `⚠️ Subtensão ATIVA (${sm.throttled_hex || "0x50005"})`
+      : lvl === "ok"
+        ? `⚡ 5V Estável (${sm.throttled_hex || "0x0"})`
+        : lvl === "warn"
+          ? `⚠️ ${sm.undervoltage_samples} queda(s) 5V (${sm.undervoltage_pct}%)`
+          : `⚡ 5V OK agora (${sm.throttled_hex || "0x50000"})`;
+  }
+  if (verdictEl) verdictEl.textContent = sm.power_verdict || "";
+  if (sumTxt) sumTxt.textContent = `${sm.total_samples || 0} amostra(s) • Janela ${data.hours || 24}h`;
+
+  const ramPctNow = cur.mem_total_mb ? Math.round((cur.mem_used_mb / cur.mem_total_mb) * 100) : 0;
+  if (kpis) {
+    kpis.innerHTML = `
+      <span class="badge badge-neutral">🌡️ Atual: <strong>${cur.temp_c ?? "--"}°C</strong> (mín ${sm.min_temp ?? "--"}° / máx ${sm.max_temp ?? "--"}°)</span>
+      <span class="badge badge-neutral">🧠 RAM: <strong>${cur.mem_used_mb ?? "--"}/${cur.mem_total_mb ?? "--"} MB (${ramPctNow}%)</strong></span>
+      <span class="badge badge-neutral">⚙️ Carga CPU: <strong>${cur.load_1m ?? "--"}</strong></span>
+      <span class="badge ${sm.undervoltage_samples > 0 ? "badge-warn" : "badge-ok"}">🔌 Subtensão (${data.hours || 24}h): <strong>${sm.undervoltage_samples || 0}/${sm.total_samples || 0} (${sm.undervoltage_pct ?? 0}%)</strong></span>
+    `;
+  }
+
+  if (!samples.length) {
+    svg.innerHTML = `<text x="300" y="80" text-anchor="middle" fill="#94a3b8" font-size="13">Aguardando primeira amostra de saúde do Pi...</text>`;
+    return;
+  }
+
+  const W = 600, H = 155, padL = 34, padR = 12, padT = 14, padB = 16;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const n = samples.length;
+  const xAt = (i) => (n === 1 ? padL + plotW / 2 : padL + (i / (n - 1)) * plotW);
+  const yTemp = (t) => padT + plotH * (1 - Math.max(0, Math.min(1, ((Number(t || 40) - 20) / 65))));
+  const yRam = (pct) => padT + plotH * (1 - Math.max(0, Math.min(1, Number(pct || 0) / 100)));
+
+  let out = "";
+  [20, 40, 60, 80].forEach((pct) => {
+    const y = padT + plotH * (1 - pct / 100);
+    const tLbl = Math.round(20 + (pct / 100) * 65);
+    out += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="rgba(148,163,184,0.18)" stroke-dasharray="3 3" />`;
+    out += `<text x="2" y="${(y + 3.5).toFixed(1)}" fill="#94a3b8" font-size="9.5" font-family="monospace">${tLbl}°</text>`;
+  });
+
+  const barW = Math.max(4, plotW / Math.max(n, 24));
+  samples.forEach((s, i) => {
+    if (s.undervoltage_now) {
+      const cx = xAt(i);
+      out += `<rect x="${(cx - barW / 2).toFixed(1)}" y="${padT}" width="${barW.toFixed(1)}" height="${plotH}" fill="rgba(239,68,68,0.28)"><title>⚠️ Subtensão 5V (${esc(s.throttled_hex)}) às ${fmtShortTime(s.ts)}</title></rect>`;
+    }
+  });
+
+  const ramPts = samples.map((s, i) => {
+    const rp = s.ram_total_mb ? (s.ram_used_mb / s.ram_total_mb) * 100 : 0;
+    return `${xAt(i).toFixed(1)},${yRam(rp).toFixed(1)}`;
+  });
+  if (n > 1) {
+    const areaRam = `${xAt(0).toFixed(1)},${(padT + plotH).toFixed(1)} ${ramPts.join(" ")} ${xAt(n - 1).toFixed(1)},${(padT + plotH).toFixed(1)}`;
+    out += `<polygon points="${areaRam}" fill="rgba(56,189,248,0.12)" />`;
+    out += `<polyline fill="none" stroke="#38bdf8" stroke-width="2" points="${ramPts.join(" ")}" />`;
+  }
+
+  const tempPts = samples.map((s, i) => `${xAt(i).toFixed(1)},${yTemp(s.temp_c).toFixed(1)}`);
+  if (n > 1) {
+    out += `<polyline fill="none" stroke="#f97316" stroke-width="2.4" stroke-linejoin="round" points="${tempPts.join(" ")}" />`;
+  }
+
+  const stride = Math.max(1, Math.ceil(n / 40));
+  for (let i = 0; i < n; i += stride) {
+    const s = samples[i];
+    const rp = s.ram_total_mb ? Math.round((s.ram_used_mb / s.ram_total_mb) * 100) : 0;
+    const tip = `${fmtShortTime(s.ts)} • Temp: ${s.temp_c ?? "--"}°C • RAM: ${s.ram_used_mb}/${s.ram_total_mb} MB (${rp}%) • Energia: ${s.throttled_hex}${s.undervoltage_now ? " ⚠️ SUBTENSÃO" : ""}`;
+    out += `<circle cx="${xAt(i).toFixed(1)}" cy="${yTemp(s.temp_c).toFixed(1)}" r="${s.undervoltage_now ? 4.2 : 3}" fill="${s.undervoltage_now ? "#ef4444" : "#f97316"}"><title>${esc(tip)}</title></circle>`;
+  }
+  const last = samples[n - 1];
+  const lastRp = last.ram_total_mb ? Math.round((last.ram_used_mb / last.ram_total_mb) * 100) : 0;
+  out += `<circle cx="${xAt(n - 1).toFixed(1)}" cy="${yRam(lastRp).toFixed(1)}" r="3.5" fill="#38bdf8"><title>RAM atual: ${last.ram_used_mb}/${last.ram_total_mb} MB (${lastRp}%)</title></circle>`;
+  out += `<circle cx="${xAt(n - 1).toFixed(1)}" cy="${yTemp(last.temp_c).toFixed(1)}" r="4.2" fill="#f97316" stroke="#fff" stroke-width="1.2"><title>Temp atual: ${last.temp_c}°C • ${last.throttled_hex}</title></circle>`;
+
+  svg.innerHTML = out;
+
+  if (axis && samples.length >= 1) {
+    const firstTs = samples[0].ts;
+    const midTs = samples[Math.floor(samples.length / 2)].ts;
+    const lastTs = samples[samples.length - 1].ts;
+    axis.innerHTML = `<span>${esc(fmtClock(firstTs))}</span><span>${esc(fmtClock(midTs))}</span><span>${esc(fmtClock(lastTs))} (Agora)</span>`;
+  }
 }

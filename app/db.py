@@ -199,6 +199,19 @@ def init_db() -> None:
                 enabled INTEGER DEFAULT 1,
                 notes TEXT DEFAULT ''
             );
+
+            CREATE TABLE IF NOT EXISTS pi_health_samples (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts INTEGER NOT NULL,
+                temp_c REAL,
+                ram_used_mb INTEGER,
+                ram_total_mb INTEGER,
+                load_1m REAL,
+                throttled_hex TEXT NOT NULL DEFAULT '0x0',
+                undervoltage_now INTEGER NOT NULL DEFAULT 0,
+                throttled_now INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_pi_health_ts ON pi_health_samples(ts);
             """
         )
         # Non-destructive migration for existing timeline_events tables
@@ -1273,3 +1286,71 @@ def purge_offline_ghost_devices(max_age_hours: int = 24) -> dict[str, Any]:
                 macs,
             )
         return {"removed_count": len(removed), "removed": removed}
+
+
+def add_pi_health_sample(
+    temp_c: float | None,
+    ram_used_mb: int,
+    ram_total_mb: int,
+    load_1m: float | None,
+    throttled_hex: str,
+    undervoltage_now: bool,
+    throttled_now: bool,
+    ts: int | None = None,
+) -> dict[str, Any]:
+    now = int(ts or time.time())
+    cutoff = now - 7 * 86400
+    with get_conn() as conn:
+        conn.execute(
+            """INSERT INTO pi_health_samples
+               (ts, temp_c, ram_used_mb, ram_total_mb, load_1m, throttled_hex, undervoltage_now, throttled_now)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                now,
+                temp_c,
+                int(ram_used_mb or 0),
+                int(ram_total_mb or 0),
+                load_1m,
+                (throttled_hex or "0x0").strip(),
+                1 if undervoltage_now else 0,
+                1 if throttled_now else 0,
+            ),
+        )
+        conn.execute("DELETE FROM pi_health_samples WHERE ts < ?", (cutoff,))
+    return {
+        "ts": now,
+        "temp_c": temp_c,
+        "ram_used_mb": int(ram_used_mb or 0),
+        "ram_total_mb": int(ram_total_mb or 0),
+        "load_1m": load_1m,
+        "throttled_hex": (throttled_hex or "0x0").strip(),
+        "undervoltage_now": bool(undervoltage_now),
+        "throttled_now": bool(throttled_now),
+    }
+
+
+def list_pi_health_samples(hours: int = 24, max_points: int = 240) -> list[dict[str, Any]]:
+    hours = max(1, min(168, int(hours or 24)))
+    since = int(time.time()) - hours * 3600
+    with get_conn() as conn:
+        rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT ts, temp_c, ram_used_mb, ram_total_mb, load_1m, throttled_hex, undervoltage_now, throttled_now "
+                "FROM pi_health_samples WHERE ts >= ? ORDER BY ts ASC",
+                (since,),
+            ).fetchall()
+        ]
+    if len(rows) > max_points:
+        step = len(rows) / max_points
+        picked: list[dict[str, Any]] = []
+        idx = 0.0
+        while int(idx) < len(rows):
+            s_i = int(idx)
+            e_i = min(len(rows), max(s_i + 1, int(idx + step)))
+            chunk = rows[s_i:e_i]
+            uv = next((c for c in chunk if c.get("undervoltage_now")), None)
+            picked.append(uv or chunk[-1])
+            idx += step
+        rows = picked
+    return rows

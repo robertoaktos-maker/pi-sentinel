@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Pi-Sentinel — Monitoramento de Rede</title>
   <meta name="theme-color" content="#2454E6" />
-  <meta name="pi-ui-build" content="2026.12.16-v3.5" />
+  <meta name="pi-ui-build" content="2026.12.16-v3.6" />
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/png" href="/static/favicon.png?v=5.1" />
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=5.1" />
@@ -141,7 +141,7 @@
         <section class="view active" id="view-overview" aria-labelledby="title-overview">
           <header class="page-header">
             <div>
-              <h1 class="page-title" id="title-overview">Visão geral <span id="ui-version-badge" class="badge badge-info" style="font-size:11px;vertical-align:middle;margin-left:6px;">v3.5</span></h1>
+              <h1 class="page-title" id="title-overview">Visão geral <span id="ui-version-badge" class="badge badge-info" style="font-size:11px;vertical-align:middle;margin-left:6px;">v3.6</span></h1>
               <div class="page-meta">
                 <span id="ov-monitor-badge" class="badge badge-neutral">Carregando</span>
                 <span id="ov-last-update">Última atualização: --</span>
@@ -287,6 +287,40 @@
                   <span class="cell-secondary">Carregando velocidade e IP público...</span>
                 </div>
                 <button class="btn btn-sm" type="button" id="btn-speedtest-now" onclick="runSpeedtestNow()">Testar velocidade</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Pi 3B Live Health & 5V Power Monitor Chart (24h) -->
+          <section class="panel" id="ov-pi-health-panel" aria-labelledby="sec-pi-health-chart">
+            <div class="panel-head" style="flex-wrap:wrap;gap:10px;">
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <h2 class="section-title" id="sec-pi-health-chart">🔋 Saúde do Pi 3B — Temperatura, RAM e Energia 5V</h2>
+                <span class="badge badge-neutral" id="pi-power-badge">Verificando 5V...</span>
+                <div class="filter-group" id="pi-health-tabs" role="tablist" aria-label="Janela de saúde do Pi">
+                  <button class="filter-btn" type="button" onclick="setPiHealthHours(1, this)">1h</button>
+                  <button class="filter-btn" type="button" onclick="setPiHealthHours(6, this)">6h</button>
+                  <button class="filter-btn active" type="button" onclick="setPiHealthHours(24, this)">24h</button>
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="cell-secondary mono" id="pi-health-summary-txt" style="font-size:12px;">Coletando amostras...</span>
+                <button class="btn btn-sm" type="button" id="btn-pi-sample-now" onclick="samplePiHealthNow()">⚡ Medir Agora</button>
+              </div>
+            </div>
+            <div class="chart-container">
+              <div id="pi-health-kpis" style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px;font-size:12.5px;"></div>
+              <svg class="chart-svg" id="ov-pi-health-svg" viewBox="0 0 600 155" preserveAspectRatio="none" role="img" aria-label="Gráfico de temperatura, RAM e subtensão 5V do Raspberry Pi"></svg>
+              <div class="chart-axis-row" id="ov-pi-health-axis">
+                <span>Início</span>
+                <span>Meio</span>
+                <span>Agora</span>
+              </div>
+              <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-top:8px;font-size:12px;color:var(--text-secondary);">
+                <span><strong style="color:#f97316;">━━</strong> Temperatura CPU (°C)</span>
+                <span><strong style="color:#38bdf8;">━━</strong> Uso de RAM (%)</span>
+                <span><strong style="color:#ef4444;">█</strong> Subtensão 5V (&lt; 4,63V)</span>
+                <span id="pi-power-verdict-line" style="margin-left:auto;font-weight:600;"></span>
               </div>
             </div>
           </section>
@@ -1208,7 +1242,7 @@
 
   <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=10.0"></script>
-  <script src="/static/avatar-agent.js?v=3.5"></script>
+  <script src="/static/app.js?v=10.1"></script>
+  <script src="/static/avatar-agent.js?v=3.6"></script>
 </body>
 </html>
