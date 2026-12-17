@@ -699,14 +699,23 @@ class QuarantineManager:
 
     def protected_ips(self, requester_ip: str = "") -> set[str]:
         s = load_settings()
+        # Protect infrastructure + operator dynamically (never hardcode stale DHCP IPs)
         ips = {"127.0.0.1", "::1", _get_local_pi_ip(), _get_gateway_ip()}
         if requester_ip:
             ips.add(requester_ip.strip())
         wol_mac = (s.get("wol_default_mac") or "").strip().lower()
         if wol_mac:
             dev = db.get_lan_device(wol_mac)
-            if dev and dev.get("ip"):
+            if dev and dev.get("ip") and _is_valid_lan_ipv4(str(dev["ip"])):
                 ips.add(str(dev["ip"]).strip())
+        # Protect critical watched devices dynamically by their current MAC -> IPv4 mapping
+        try:
+            for wd in db.list_watched_lan_devices():
+                wip = str(wd.get("ip") or "").strip()
+                if _is_valid_lan_ipv4(wip):
+                    ips.add(wip)
+        except Exception:
+            pass
         return {x for x in ips if x}
 
     def get_active_by_ip(self, ip: str) -> dict[str, Any] | None:

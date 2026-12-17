@@ -286,6 +286,10 @@
       }
       var wd = stark.watchdog || {};
       svcHtml += '<div class="svc">Monitor PC <span class="badge ' + (wd.online ? "ok" : "") + '">' + (wd.online ? "Operacional" : "Inativo") + '</span></div>';
+      var ah = d.auto_healer || {};
+      svcHtml += '<div class="svc">Auto-Cura <span class="badge ' + (ah.enabled !== false ? "ok" : "warn") + '">' + (ah.enabled !== false ? "Ativa" : "Pausada") + '</span></div>';
+      var uvNow = !!sys.undervoltage_now;
+      svcHtml += '<div class="svc">Energia 5V <span class="badge ' + (uvNow ? "crit" : "ok") + '">' + (uvNow ? "Subtensão" : "5V OK") + '</span></div>';
       document.getElementById("d-svcs").innerHTML = svcHtml;
 
       var banner = document.getElementById("d-banner");
@@ -305,8 +309,10 @@
       document.getElementById("d-headline").textContent = stark.headline || posture.summary || "";
       document.getElementById("d-score").textContent = "Postura " + (posture.score != null ? posture.score : "--") + "/100";
 
-      document.getElementById("d-lan").textContent = counts.lan_devices != null ? counts.lan_devices : "--";
-      document.getElementById("d-lan-sub").textContent = (counts.lan_untrusted || 0) + " pendente(s)";
+      var lanOnline = counts.lan_online != null ? counts.lan_online : null;
+      var lanTot = counts.lan_devices != null ? counts.lan_devices : "--";
+      document.getElementById("d-lan").textContent = lanOnline != null ? (lanOnline + " / " + lanTot) : lanTot;
+      document.getElementById("d-lan-sub").textContent = (lanOnline != null ? "online agora • " : "") + (counts.lan_untrusted || 0) + " pendente(s)";
       document.getElementById("d-wifi").textContent = counts.wifi_aps != null ? counts.wifi_aps : "--";
       document.getElementById("d-wifi-sub").textContent = "Canal " + ((d.wids && d.wids.current_channel) || "—");
       document.getElementById("d-temp").textContent = (sys.temp_c != null ? sys.temp_c : "--") + "°C";
@@ -337,14 +343,14 @@
         var bCls = document.getElementById("d-banner").className || "";
         av.src = bCls.indexOf("crit") >= 0 ? "/static/avatars/avatar-anomaly.jpg?v=1.0" : (bCls.indexOf("warn") >= 0 ? "/static/avatars/avatar-warning.jpg?v=1.0" : "/static/avatars/avatar-idle.jpg?v=1.0");
       }
-      document.getElementById("d-foot").textContent = "Atualizado às " + lastOk + " • " + (sys.ip || "192.168.0.100");
+      document.getElementById("d-foot").textContent = "Atualizado às " + lastOk + " • " + (sys.ip || window.location.hostname || "Pi-Sentinel");
     }
 
     function showOffline() {
       var banner = document.getElementById("d-banner");
       banner.className = "status-strip crit";
       document.getElementById("d-status-title").textContent = "Serviço indisponível";
-      document.getElementById("d-headline").textContent = "Sem resposta de 192.168.0.100:8000" + (lastOk ? " (última atualização às " + lastOk + ")" : "");
+      document.getElementById("d-headline").textContent = "Sem resposta de " + (window.location.host || "Pi-Sentinel") + (lastOk ? " (última atualização às " + lastOk + ")" : "");
     }
 
     function getDeskToken() {

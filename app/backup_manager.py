@@ -18,6 +18,7 @@ from .usb_manager import list_usb_mounts
 BACKUP_SUBDIR = "_backups_pi_sentinel"
 ADGUARD_YAML = Path("/opt/AdGuardHome/AdGuardHome.yaml")
 FILEBROWSER_DB = DATA_DIR / "filebrowser.db"
+REMEDIATION_DISMISSED_FILE = DATA_DIR / "remediation_dismissed.json"
 LOCAL_FALLBACK_DIR = BASE_DIR / "backups"
 KEEP_BACKUPS = 7
 
@@ -61,6 +62,7 @@ def create_backup() -> dict[str, Any]:
             (SETTINGS_FILE, "settings.json"),
             (FILEBROWSER_DB, "filebrowser.db"),
             (ADGUARD_YAML, "AdGuardHome.yaml"),
+            (REMEDIATION_DISMISSED_FILE, "remediation_dismissed.json"),
         ]
 
         with tarfile.open(archive_path, "w:gz") as tar:

@@ -47,6 +47,7 @@ Ações permitidas (use SOMENTE estas):
 - "release_ip": {"target": "IP ou MAC ou nome ou 'todos'"} -> Libera da quarentena.
 - "block_domain": {"domain": "exemplo.com"} -> Bloqueia domínio no AdGuard Home.
 - "allow_domain": {"domain": "exemplo.com"} -> Libera (adiciona à Whitelist) um domínio bloqueado no AdGuard Home.
+- "doh_guard": {"enabled": true} -> Ativa ou desativa a Proteção Anti-Bypass DNS (bloqueia DoH/DoT/DoQ externos como dns.google e 1.1.1.1).
 - "start_focus": {"minutes": 60} -> Ativa Modo Foco (bloqueia redes sociais/distrações).
 - "stop_focus": {} -> Cancela Modo Foco.
 - "run_vuln_audit": {} -> Roda Auditoria de Vulnerabilidades da casa (UPnP + portas PCs/câmeras/IoT).
@@ -368,6 +369,20 @@ def _fast_parse_command(text: str) -> dict[str, Any] | None:
             "actions": [{"action": "run_speedtest", "params": {}}],
         }
 
+    # Anti-Bypass DNS (DoH/DoT/DoQ) toggle
+    if any(k in low for k in ("anti-bypass", "antibypass", "anti bypass", "doh", "dns privado", "outro dns")):
+        disable = any(k in low for k in ("desativ", "deslig", "parar", "off", "remover", "liberar"))
+        en = not disable
+        return {
+            "reply": (
+                "Ativando Proteção Anti-Bypass DNS (bloqueio de DoH/DoT/DoQ externos) no AdGuard Home."
+                if en
+                else "Desativando Proteção Anti-Bypass DNS (DoH/DoT/DoQ) no AdGuard Home."
+            ),
+            "avatar_pose": "analyzing",
+            "actions": [{"action": "doh_guard", "params": {"enabled": en}}],
+        }
+
     # Scan LAN
     if any(k in low for k in ("escanear rede", "varredura", "escaneia", "identificar aparelho")):
         return {
@@ -588,6 +603,22 @@ def execute_ai_command(command: str, ctx: dict[str, Any], requester_ip: str = ""
                 item_res = {"action": act, "ok": True, "summary": f"✅ Domínio {dom} liberado na Whitelist do AdGuard Home (sem bloquear mais).", "data": r}
                 final_pose = "success"
 
+            elif act == "doh_guard":
+                en = bool(params.get("enabled", True))
+                r = lw.get_adguard_client().set_doh_bypass(en)
+                if r.get("ok", r.get("online", True)) and not r.get("error"):
+                    lbl = "ATIVADA" if bool(r.get("enabled", en)) else "DESATIVADA"
+                    rules_n = r.get("rules_count", 0)
+                    item_res = {
+                        "action": act,
+                        "ok": True,
+                        "summary": f"🔒 Proteção Anti-Bypass DNS (DoH/DoT/DoQ) {lbl}" + (f" ({rules_n} regras ativas)." if r.get("enabled", en) else "."),
+                        "data": r,
+                    }
+                    final_pose = "success"
+                else:
+                    item_res = {"action": act, "ok": False, "summary": r.get("error", "Falha ao alterar Anti-Bypass DNS.")}
+
             elif act == "start_focus":
                 mins = int(params.get("minutes") or 60)
                 r = fm.start_focus(minutes=mins, label="Modo Foco (Ações IA)")
@@ -646,13 +677,14 @@ def execute_ai_command(command: str, ctx: dict[str, Any], requester_ip: str = ""
                     item_res = {"action": act, "ok": False, "summary": r.get("error", "Falha no Speedtest.")}
 
             elif act == "scan_lan":
-                devs = lw.scan_lan_once()
+                devs = lw.scan_lan_once(deep=True)
                 ag_cli = lw.get_adguard_client() if lw.adguard_online else None
                 try:
                     classify_all_lan_devices(adguard_client=ag_cli)
                 except Exception:
                     pass
-                item_res = {"action": act, "ok": True, "summary": f"📡 Varredura LAN concluída: {len(devs)} dispositivo(s) mapeado(s)."}
+                online_n = len(lw.live_online_macs)
+                item_res = {"action": act, "ok": True, "summary": f"📡 Varredura ativa concluída: {online_n} online agora ({len(devs)} no total)."}
                 final_pose = "success"
 
             elif act == "purge_ghosts":

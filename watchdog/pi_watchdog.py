@@ -50,11 +50,26 @@ def load_config() -> dict[str, Any]:
     return cfg
 
 
+MAX_LOG_BYTES = 2 * 1024 * 1024  # Rotate watchdog.log automatically above 2 MB
+
+
+def _rotate_log_if_needed() -> None:
+    try:
+        if LOG_FILE.exists() and LOG_FILE.stat().st_size >= MAX_LOG_BYTES:
+            backup = LOG_FILE.with_suffix(".log.1")
+            if backup.exists():
+                backup.unlink()
+            LOG_FILE.replace(backup)
+    except OSError:
+        pass
+
+
 def log_line(msg: str) -> None:
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     line = f"[{ts}] {msg}"
     print(line, flush=True)
     try:
+        _rotate_log_if_needed()
         with LOG_FILE.open("a", encoding="utf-8") as fh:
             fh.write(line + "\n")
     except OSError:

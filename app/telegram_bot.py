@@ -41,6 +41,10 @@ class TelegramInteractiveBot:
         run_speedtest_fn: Callable[[], dict[str, Any]] | None = None,
         start_focus_fn: Callable[..., dict[str, Any]] | None = None,
         cancel_focus_fn: Callable[[], dict[str, Any]] | None = None,
+        allow_domain_fn: Callable[[str], dict[str, Any]] | None = None,
+        run_repair_fn: Callable[[], dict[str, Any]] | None = None,
+        doh_guard_fn: Callable[[bool | None], dict[str, Any]] | None = None,
+        scan_lan_fn: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         self.get_overview = get_overview_fn
         self.run_briefing = run_briefing_fn
@@ -50,6 +54,10 @@ class TelegramInteractiveBot:
         self.run_speedtest = run_speedtest_fn
         self.start_focus = start_focus_fn
         self.cancel_focus = cancel_focus_fn
+        self.allow_domain = allow_domain_fn
+        self.run_repair = run_repair_fn
+        self.doh_guard = doh_guard_fn
+        self.scan_lan = scan_lan_fn
 
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -121,15 +129,19 @@ class TelegramInteractiveBot:
                 {
                     "commands": [
                         {"command": "status", "description": "Resumo atual do Pi, internet e serviços"},
-                        {"command": "rede", "description": "Listar dispositivos online na LAN"},
+                        {"command": "rede", "description": "Listar dispositivos na LAN"},
+                        {"command": "varrer", "description": "Varredura ativa real da rede LAN agora"},
+                        {"command": "reparar", "description": "Rodar Auto-Cura e corrigir problemas agora"},
+                        {"command": "antibypass", "description": "Ver ou ligar/desligar proteção DoH/DoT (/antibypass on|off)"},
+                        {"command": "liberar_site", "description": "Liberar site bloqueado no AdGuard (/liberar_site site.com)"},
+                        {"command": "bloquear", "description": "Bloquear domínio no AdGuard"},
                         {"command": "cameras", "description": "Receber foto ao vivo das câmeras IP"},
                         {"command": "falar", "description": "Falar uma mensagem nas Alexas (/falar texto)"},
                         {"command": "velocidade", "description": "Medir Download/Upload da internet agora"},
                         {"command": "foco", "description": "Bloquear redes sociais por tempo (/foco 60 ou /foco parar)"},
                         {"command": "briefing", "description": "Gerar parecer operacional com Gemini"},
-                        {"command": "bloquear", "description": "Bloquear domínio no AdGuard"},
                         {"command": "ligarpc", "description": "Ligar PC via Wake-on-LAN"},
-                        {"command": "backup", "description": "Criar backup imediato no USB pi_nas"},
+                        {"command": "backup", "description": "Criar backup imediato"},
                         {"command": "ajuda", "description": "Ver comandos disponíveis"},
                     ]
                 },
@@ -163,16 +175,19 @@ class TelegramInteractiveBot:
             else ""
         )
 
+        ah = ov.get("auto_healer") or {}
+        lan_on = counts.get("lan_online")
+        lan_txt = f"{lan_on} online / {counts.get('lan_devices', 0)} total" if lan_on is not None else f"{counts.get('lan_devices', 0)} dispositivos"
         lines = [
-            f"Pi-Sentinel v7.0 — Status ({fmt_ts()})",
+            f"Pi-Sentinel v4.0 — Status ({fmt_ts()})",
             f"Postura: {posture.get('score', '--')}/100 ({posture.get('summary', '')})",
-            f"Serviços: {svc_ok}/{svc_tot} operacionais",
+            f"Serviços: {svc_ok}/{svc_tot} operacionais | Auto-Cura: {'Ativa' if ah.get('enabled', True) else 'Pausada'}",
             f"Internet (WAN): {'OK' if wan.get('wan_ok') else 'FALHA'} ({wan.get('wan_ms', '--')} ms) | DNS local: {'OK' if wan.get('dns_ok') else 'FALHA'} ({wan.get('dns_ms', '--')} ms){pub_txt}",
         ]
         if spd_txt:
             lines.append(spd_txt)
         lines.extend([
-            f"Rede LAN: {counts.get('lan_devices', 0)} dispositivos ({counts.get('lan_untrusted', 0)} pendentes) | Alertas abertos: {counts.get('timeline_open', 0)}",
+            f"Rede LAN: {lan_txt} ({counts.get('lan_untrusted', 0)} pendentes) | Alertas abertos: {counts.get('timeline_open', 0)}",
             f"ARP Guard (MITM): {arp.get('status_label', 'ativo')} | Honeypot: portas {','.join(map(str, hp.get('active_ports', [])))} ({hp.get('hits_24h', 0)} disparos 24h)",
             f"Pi 3: RAM {sys_m.get('mem_used_mb', '--')}/{sys_m.get('mem_total_mb', '--')} MB | Temp {sys_m.get('temp_c', '--')} °C | Energia: {pwr}",
             f"Vigia do PC: {'Online (' + str(wd.get('host', '')) + ')' if wd.get('online') else 'Offline'}",
@@ -211,19 +226,90 @@ class TelegramInteractiveBot:
             self._reply(
                 token,
                 chat_id,
-                "Pi-Sentinel v9.0 — Comandos disponíveis:\n"
-                "/status — Resumo do Pi, internet, DNS e segurança\n"
+                "Pi-Sentinel v4.0 — Comandos disponíveis:\n"
+                "/status — Resumo do Pi, internet, DNS, 5V e segurança\n"
                 "/rede — Listar dispositivos na LAN (com tipo/marca)\n"
+                "/varrer — Varredura ativa real da rede LAN agora\n"
+                "/reparar — Rodar Auto-Cura (corrigir erros/serviços)\n"
+                "/antibypass [on|off] — Status ou ligar/desligar bloqueio DoH/DoT\n"
+                "/liberar_site dominio.com — Liberar site na Whitelist do AdGuard\n"
+                "/bloquear dominio.com — Bloquear domínio no AdGuard\n"
                 "/cameras — Receber foto ao vivo das câmeras IP\n"
                 "/falar texto — Falar uma mensagem nas Alexas\n"
                 "/velocidade — Testar Download/Upload da internet\n"
                 "/foco 60 — Bloquear redes sociais/vídeos por 60 min (ou /foco parar)\n"
                 "/briefing — Gerar briefing operacional com Gemini\n"
-                "/bloquear dominio.com — Bloquear domínio no AdGuard\n"
                 "/ligarpc — Ligar PC via Wake-on-LAN\n"
-                "/backup — Criar backup imediato no USB pi_nas\n\n"
+                "/backup — Criar backup imediato\n\n"
                 "Desenvolvido por Roberto Felix Vieira — Pi-Sentinel",
             )
+            return
+
+        if cmd in ("/reparar", "/autocura"):
+            if not self.run_repair:
+                self._reply(token, chat_id, "Auto-Cura indisponível.")
+                return
+            self._reply(token, chat_id, "Executando Auto-Cura e verificação completa do sistema (aguarde ~5s)...")
+            try:
+                res = self.run_repair()
+                summary = res.get("summary") or "Auto-Cura concluída."
+                fixed = int(res.get("fixed_count") or 0)
+                warns = int(res.get("warnings_count") or 0)
+                self._reply(token, chat_id, f"Auto-Cura concluída (corrigidos: {fixed} | avisos: {warns}):\n{summary}")
+            except Exception as exc:
+                self._reply(token, chat_id, f"Falha ao executar Auto-Cura: {exc}")
+            return
+
+        if cmd in ("/liberar_site", "/liberar", "/whitelist"):
+            if not self.allow_domain:
+                self._reply(token, chat_id, "Função de Whitelist indisponível.")
+                return
+            dom = arg.lower().strip().replace("https://", "").replace("http://", "").split("/")[0]
+            if not dom or not DOMAIN_RE.match(dom):
+                self._reply(token, chat_id, "Uso correto: /liberar_site exemplo.com")
+                return
+            try:
+                res = self.allow_domain(dom)
+                self._reply(token, chat_id, f"Site liberado na Whitelist do AdGuard Home: {dom} (regra {res.get('rule', '')}).")
+            except Exception as exc:
+                self._reply(token, chat_id, f"Falha ao liberar {dom}: {exc}")
+            return
+
+        if cmd in ("/antibypass", "/doh"):
+            if not self.doh_guard:
+                self._reply(token, chat_id, "Controle Anti-Bypass DNS indisponível.")
+                return
+            sub = arg.lower().strip()
+            target_en: bool | None = None
+            if sub in ("on", "ativar", "ligar", "1", "sim"):
+                target_en = True
+            elif sub in ("off", "desativar", "desligar", "0", "nao", "não"):
+                target_en = False
+            try:
+                res = self.doh_guard(target_en)
+                en = bool(res.get("enabled"))
+                rules_n = res.get("rules_count", 0)
+                st_lbl = f"ATIVADA ({rules_n} regras DoH/DoT bloqueadas)" if en else "DESATIVADA"
+                hint = "" if target_en is not None else "\nUse /antibypass on ou /antibypass off para alterar."
+                self._reply(token, chat_id, f"Proteção Anti-Bypass DNS (DoH/DoT/DoQ): {st_lbl}.{hint}")
+            except Exception as exc:
+                self._reply(token, chat_id, f"Falha ao consultar/alterar Anti-Bypass DNS: {exc}")
+            return
+
+        if cmd in ("/varrer", "/scan"):
+            if not self.scan_lan:
+                self._reply(token, chat_id, "Varredura ativa LAN indisponível.")
+                return
+            self._reply(token, chat_id, "Executando varredura ativa completa da rede LAN (aguarde ~5s)...")
+            try:
+                res = self.scan_lan()
+                on_n = res.get("online_count", 0)
+                tot_n = res.get("count", 0)
+                chg = res.get("ip_changes") or []
+                chg_txt = f"\nTrocas de IP acompanhadas pelo MAC: {len(chg)}" if chg else ""
+                self._reply(token, chat_id, f"Varredura LAN concluída: {on_n} dispositivo(s) online agora ({tot_n} no histórico).{chg_txt}")
+            except Exception as exc:
+                self._reply(token, chat_id, f"Falha na varredura LAN: {exc}")
             return
 
         if cmd in ("/cameras", "/camera", "/cam"):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 import threading
 import time
@@ -342,30 +343,64 @@ def _clean_hostname(host: str, ip: str = "") -> str:
     return h
 
 
+_DUP_VENDOR_RE = re.compile(r"\s*\(DUP:\s*\d+\)\s*$", re.I)
+
+
+def _clean_vendor(vendor: str) -> str:
+    v = _DUP_VENDOR_RE.sub("", (vendor or "").strip()).strip()
+    if v.lower() in ("(unknown)", "unknown"):
+        return ""
+    return v
+
+
 def clean_polluted_lan_records() -> dict[str, int]:
-    """Sanitize legacy polluted IP-as-hostname values and fe80:: IPv6-overwritten rows."""
+    """Sanitize legacy polluted IP-as-hostname values, fe80:: rows, (DUP: N) vendors & duplicate IPv4s."""
     cleaned_hosts = 0
     cleaned_v6 = 0
+    cleaned_vendors = 0
+    deduped_ips = 0
     with get_conn() as conn:
-        rows = conn.execute("SELECT mac, ip, hostname FROM lan_devices").fetchall()
+        rows = conn.execute("SELECT mac, ip, hostname, vendor, last_seen FROM lan_devices ORDER BY last_seen DESC").fetchall()
+        seen_v4: set[str] = set()
         for r in rows:
             mac = r["mac"]
             ip = (r["ip"] or "").strip()
             host = (r["hostname"] or "").strip()
+            vendor = (r["vendor"] or "").strip()
             new_ip = ip
             new_host = _clean_hostname(host, ip)
+            new_vendor = _clean_vendor(vendor)
             if ":" in ip and _is_ipv4(host):
                 new_ip = host
                 new_host = ""
                 cleaned_v6 += 1
-            if new_ip != ip or new_host != host:
+            if _is_ipv4(new_ip):
+                if new_ip in seen_v4:
+                    new_ip = ""
+                    deduped_ips += 1
+                else:
+                    seen_v4.add(new_ip)
+            if new_ip != ip or new_host != host or new_vendor != vendor:
                 if new_host != host:
                     cleaned_hosts += 1
+                if new_vendor != vendor:
+                    cleaned_vendors += 1
                 conn.execute(
-                    "UPDATE lan_devices SET ip = ?, hostname = ? WHERE mac = ?",
-                    (new_ip, new_host, mac),
+                    "UPDATE lan_devices SET ip = ?, hostname = ?, vendor = ? WHERE mac = ?",
+                    (new_ip, new_host, new_vendor, mac),
                 )
-    return {"cleaned_hosts": cleaned_hosts, "recovered_ipv4_from_fe80": cleaned_v6}
+        cutoff_wifi = int(time.time()) - 30 * 86400
+        pruned_wifi = conn.execute(
+            "DELETE FROM wifi_aps WHERE trusted = 0 AND last_seen < ?",
+            (cutoff_wifi,),
+        ).rowcount or 0
+    return {
+        "cleaned_hosts": cleaned_hosts,
+        "recovered_ipv4_from_fe80": cleaned_v6,
+        "cleaned_vendors": cleaned_vendors,
+        "deduped_ips": deduped_ips,
+        "pruned_wifi_aps": pruned_wifi,
+    }
 
 
 def upsert_lan_device(
@@ -376,11 +411,14 @@ def upsert_lan_device(
     ip_clean = (ip or "").strip()
     is_v4 = _is_ipv4(ip_clean)
     host_clean = _clean_hostname(hostname, ip_clean)
-    vendor_clean = (vendor or "").strip()
-    if vendor_clean.lower() in ("(unknown)", "unknown"):
-        vendor_clean = ""
+    vendor_clean = _clean_vendor(vendor)
 
     with get_conn() as conn:
+        if is_v4:
+            conn.execute(
+                "UPDATE lan_devices SET ip = '' WHERE mac != ? AND ip = ?",
+                (mac, ip_clean),
+            )
         existing = conn.execute(
             "SELECT * FROM lan_devices WHERE mac = ?", (mac,)
         ).fetchone()
@@ -395,9 +433,7 @@ def upsert_lan_device(
 
             prev_host = _clean_hostname(existing["hostname"] or "", final_ip)
             new_host = host_clean or prev_host
-            prev_vendor = (existing["vendor"] or "").strip()
-            if prev_vendor.lower() in ("(unknown)", "unknown"):
-                prev_vendor = ""
+            prev_vendor = _clean_vendor(existing["vendor"] or "")
             new_vendor = vendor_clean or prev_vendor
             conn.execute(
                 """
@@ -548,6 +584,8 @@ def upsert_wifi_ap(
             """,
             (bssid, ssid or "<Oculta>", channel, band, rssi if rssi is not None else -100, encryption, now, now),
         )
+        # Keep wifi_aps bounded: prune untrusted neighboring APs unseen for >30 days
+        conn.execute("DELETE FROM wifi_aps WHERE trusted = 0 AND last_seen < ?", (now - 30 * 86400,))
         row = conn.execute("SELECT * FROM wifi_aps WHERE bssid = ?", (bssid,)).fetchone()
         return dict(row), True, None
 

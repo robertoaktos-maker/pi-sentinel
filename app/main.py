@@ -229,6 +229,25 @@ def _bot_block_domain(domain: str) -> dict[str, Any]:
     return lan_watcher.get_adguard_client().block_domain(domain)
 
 
+def _bot_allow_domain(domain: str) -> dict[str, Any]:
+    return lan_watcher.get_adguard_client().allow_domain(domain)
+
+
+def _bot_doh_guard(enabled: bool | None) -> dict[str, Any]:
+    ag = lan_watcher.get_adguard_client()
+    return ag.get_doh_bypass_status() if enabled is None else ag.set_doh_bypass(enabled)
+
+
+def _bot_scan_lan() -> dict[str, Any]:
+    devs = lan_watcher.scan_lan_once(deep=True)
+    stats = lan_watcher.last_scan_stats or {}
+    return {
+        "count": len(devs),
+        "online_count": int(stats.get("online_now") or len(lan_watcher.live_online_macs)),
+        "ip_changes": stats.get("ip_changes") or [],
+    }
+
+
 def _bot_investigate_event(event_id: int) -> dict[str, Any]:
     return api_investigate_event(event_id, InvestigateReq(explain=False))
 
@@ -242,6 +261,10 @@ telegram_bot = TelegramInteractiveBot(
     run_speedtest_fn=internet_quality.run_speedtest,
     start_focus_fn=focus_manager.start_focus,
     cancel_focus_fn=focus_manager.cancel_all,
+    allow_domain_fn=_bot_allow_domain,
+    run_repair_fn=lambda: auto_healer.run_repair(source="telegram", include_vuln_audit=False),
+    doh_guard_fn=_bot_doh_guard,
+    scan_lan_fn=_bot_scan_lan,
 )
 
 
@@ -346,7 +369,7 @@ async def lifespan(_app: FastAPI):
     wifi_wids.stop()
 
 
-UI_BUILD = "2026.12.16-v3.9"
+UI_BUILD = "2026.12.16-v4.0"
 
 
 app = FastAPI(
@@ -879,6 +902,7 @@ def _build_overview_payload() -> dict[str, Any]:
         "stark": stark,
         "counts": {
             "lan_devices": len(devices),
+            "lan_online": len(lan_watcher.live_online_macs),
             "lan_untrusted": sum(1 for d in devices if int(d["trusted"]) != 1),
             "lan_investigating": sum(1 for d in devices if int(d["trusted"]) == -1),
             "wifi_aps": len(aps),
