@@ -1224,9 +1224,11 @@ async function loadLan() {
     ]);
     state.lanDevices = d.devices || [];
     state.arpStatus = arp;
-    document.getElementById("lan-meta-count").textContent = `${state.lanDevices.length} dispositivo(s)`;
+    const onlineCnt = d.online_count ?? state.lanDevices.filter((x) => x.online).length;
+    document.getElementById("lan-meta-count").textContent = `🟢 ${onlineCnt} online agora • ${state.lanDevices.length} conhecidos`;
+    const scanMethod = d.scan_stats?.method ? ` (${d.scan_stats.method} • ${d.scan_stats.duration_sec ?? "--"}s)` : "";
     document.getElementById("lan-meta-scan").textContent = d.last_scan
-      ? `Última varredura às ${fmtClock(d.last_scan)}`
+      ? `Última varredura às ${fmtClock(d.last_scan)}${scanMethod}`
       : "Varredura pendente";
     renderLanTable();
     if (d.quarantine) renderQuarantinePanel(d.quarantine);
@@ -1387,6 +1389,7 @@ function renderLanTable() {
   const list = state.lanDevices.filter((dev) => {
     const tv = Number(dev.trusted);
     const dt = dev.device_type || "unknown";
+    if (state.lanFilter === "online" && !dev.online) return false;
     if (state.lanFilter === "trusted" && tv !== 1) return false;
     if (state.lanFilter === "untrusted" && tv === 1) return false;
     if (state.lanFilter === "quarantined" && !dev.quarantined) return false;
@@ -1429,13 +1432,20 @@ function renderLanTable() {
     const qHits = qInfo && Number(qInfo.portal_hits) > 0 ? ` • aviso ${qInfo.portal_hits}x` : "";
     const quarBadge = isQuar ? ` <span class="badge badge-crit">🔒 Quarentena${qHits}</span>` : "";
     const typeBadge = deviceTypeBadge(dev.device_type || "unknown");
+    const onlineBadge = dev.online
+      ? '<span class="badge badge-ok" title="Respondeu ao vivo na última varredura ARP/mDNS">🟢 Online</span>'
+      : '<span class="badge badge-neutral" title="Não respondeu na última varredura ativa">⚪ Offline</span>';
+    const privBadge = dev.is_private_mac
+      ? ' <span class="badge badge-info" title="Usa Endereço Wi-Fi Privado (MAC aleatório). No iPhone, mude Endereço Wi-Fi Privado para Fixo ou Desativado na rede de casa para acompanhar sempre pelo MAC.">MAC Privado</span>'
+      : "";
     const brandDisplay = dev.device_brand || dev.vendor || "—";
     return `
-      <tr class="clickable" tabindex="0" onclick="openLanDeviceDetail('${esc(dev.mac)}')" onkeydown="if(event.key==='Enter'){openLanDeviceDetail('${esc(dev.mac)}');}">
+      <tr class="clickable" style="${dev.online ? "" : "opacity:0.72;"}" tabindex="0" onclick="openLanDeviceDetail('${esc(dev.mac)}')" onkeydown="if(event.key==='Enter'){openLanDeviceDetail('${esc(dev.mac)}');}">
         <td>
           <div class="cell-primary">${esc(title)}${watchBadge}${quarBadge}</div>
           <div style="margin-top:3px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-            ${typeBadge}
+            ${onlineBadge}
+            ${typeBadge}${privBadge}
             ${dev.device_brand ? `<span class="cell-secondary" style="font-size:12px;">${esc(dev.device_brand)}</span>` : ""}
           </div>
         </td>
@@ -1623,14 +1633,21 @@ async function toggleLanTrust(mac, trustVal) {
 }
 
 async function scanLanNow() {
-  toast("Executando varredura na Rede LAN...");
+  const btn = document.getElementById("btn-lan-scan-now");
+  if (btn) { btn.disabled = true; btn.textContent = "📡 Varrendo (ARP + mDNS)..."; }
+  toast("Executando varredura ativa real (mDNS + ARP + arping + IPv4)...");
   try {
-    await api("/api/lan/scan", { method: "POST" });
-    toast("Varredura concluída.", "ok");
+    const r = await api("/api/lan/scan", { method: "POST" });
+    const st = r.stats || {};
+    const chg = (r.ip_changes || []).length;
+    const msg = `📡 Varredura real (${st.duration_sec ?? "--"}s): ${r.online_count ?? "--"} online agora de ${r.count ?? "--"} conhecidos${chg > 0 ? ` • ${chg} IP(s) atualizado(s) pelo MAC!` : ""}.`;
+    toast(msg, "ok");
     loadLan();
     refreshOverview();
   } catch (err) {
     toast(err.message, "err");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "📡 Escanear rede agora"; }
   }
 }
 

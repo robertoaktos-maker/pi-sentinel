@@ -328,37 +328,98 @@ def get_alert(alert_id: int) -> dict[str, Any] | None:
         return dict(row) if row else None
 
 
+IPV4_SIMPLE_RE = __import__("re").compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
+
+
+def _is_ipv4(val: str) -> bool:
+    return bool(val and IPV4_SIMPLE_RE.match(val.strip()))
+
+
+def _clean_hostname(host: str, ip: str = "") -> str:
+    h = (host or "").strip().rstrip(".")
+    if not h or h == ip or _is_ipv4(h) or ":" in h:
+        return ""
+    return h
+
+
+def clean_polluted_lan_records() -> dict[str, int]:
+    """Sanitize legacy polluted IP-as-hostname values and fe80:: IPv6-overwritten rows."""
+    cleaned_hosts = 0
+    cleaned_v6 = 0
+    with get_conn() as conn:
+        rows = conn.execute("SELECT mac, ip, hostname FROM lan_devices").fetchall()
+        for r in rows:
+            mac = r["mac"]
+            ip = (r["ip"] or "").strip()
+            host = (r["hostname"] or "").strip()
+            new_ip = ip
+            new_host = _clean_hostname(host, ip)
+            if ":" in ip and _is_ipv4(host):
+                new_ip = host
+                new_host = ""
+                cleaned_v6 += 1
+            if new_ip != ip or new_host != host:
+                if new_host != host:
+                    cleaned_hosts += 1
+                conn.execute(
+                    "UPDATE lan_devices SET ip = ?, hostname = ? WHERE mac = ?",
+                    (new_ip, new_host, mac),
+                )
+    return {"cleaned_hosts": cleaned_hosts, "recovered_ipv4_from_fe80": cleaned_v6}
+
+
 def upsert_lan_device(
     mac: str, ip: str, hostname: str = "", vendor: str = "", default_trusted: int = 0
 ) -> tuple[dict[str, Any], bool]:
     now = int(time.time())
     mac = mac.lower().strip()
+    ip_clean = (ip or "").strip()
+    is_v4 = _is_ipv4(ip_clean)
+    host_clean = _clean_hostname(hostname, ip_clean)
+    vendor_clean = (vendor or "").strip()
+    if vendor_clean.lower() in ("(unknown)", "unknown"):
+        vendor_clean = ""
+
     with get_conn() as conn:
         existing = conn.execute(
             "SELECT * FROM lan_devices WHERE mac = ?", (mac,)
         ).fetchone()
         if existing:
-            new_host = hostname or existing["hostname"] or ""
-            new_vendor = vendor or existing["vendor"] or ""
+            prev_ip = (existing["ip"] or "").strip()
+            if is_v4:
+                final_ip = ip_clean
+            elif _is_ipv4(prev_ip):
+                final_ip = prev_ip
+            else:
+                final_ip = ip_clean or prev_ip
+
+            prev_host = _clean_hostname(existing["hostname"] or "", final_ip)
+            new_host = host_clean or prev_host
+            prev_vendor = (existing["vendor"] or "").strip()
+            if prev_vendor.lower() in ("(unknown)", "unknown"):
+                prev_vendor = ""
+            new_vendor = vendor_clean or prev_vendor
             conn.execute(
                 """
                 UPDATE lan_devices
                 SET ip = ?, hostname = ?, vendor = ?, last_seen = ?
                 WHERE mac = ?
                 """,
-                (ip or existing["ip"], new_host, new_vendor, now, mac),
+                (final_ip, new_host, new_vendor, now, mac),
             )
-            row = conn.execute("SELECT * FROM lan_devices WHERE mac = ?", (mac,)).fetchone()
-            return dict(row), False
+            row = dict(conn.execute("SELECT * FROM lan_devices WHERE mac = ?", (mac,)).fetchone())
+            if is_v4 and _is_ipv4(prev_ip) and prev_ip != final_ip:
+                row["_ip_changed"] = (prev_ip, final_ip)
+            return row, False
         conn.execute(
             """
             INSERT INTO lan_devices (mac, ip, hostname, vendor, first_seen, last_seen, trusted)
             VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (mac, ip, hostname, vendor, now, now, default_trusted),
+            (mac, ip_clean, host_clean, vendor_clean, now, now, default_trusted),
         )
-        row = conn.execute("SELECT * FROM lan_devices WHERE mac = ?", (mac,)).fetchone()
-        return dict(row), True
+        row = dict(conn.execute("SELECT * FROM lan_devices WHERE mac = ?", (mac,)).fetchone())
+        return row, True
 
 
 def list_lan_devices() -> list[dict[str, Any]]:

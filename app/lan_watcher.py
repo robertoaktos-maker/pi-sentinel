@@ -13,6 +13,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any, Callable
 
@@ -101,12 +102,97 @@ def score_domain(domain: str) -> tuple[float, list[str]]:
     return min(score, 10.0), reasons
 
 
+IPV4_LAN_RE = re.compile(r"^(?:192\.168|10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}$")
+
+
 def _resolve_hostname(ip: str) -> str:
+    if not ip or ":" in ip:
+        return ""
     try:
         host, _, _ = socket.gethostbyaddr(ip)
-        return host
+        h = (host or "").strip().rstrip(".")
+        if not h or h == ip or IPV4_LAN_RE.match(h) or re.match(r"^\d+\.\d+\.\d+\.\d+$", h):
+            return ""
+        return h
     except Exception:
         return ""
+
+
+def _build_mdns_query(name: str, qtype: int = 12) -> bytes:
+    pkt = bytearray(b"\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00")
+    for lbl in name.strip(".").split("."):
+        b = lbl.encode("ascii", errors="ignore")
+        pkt.append(len(b))
+        pkt.extend(b)
+    pkt.extend(b"\x00")
+    pkt.extend(qtype.to_bytes(2, "big"))
+    pkt.extend(b"\x00\x01")
+    return bytes(pkt)
+
+
+def _active_mdns_and_wake(known_ips: list[str], listen_sec: float = 0.85) -> dict[str, str]:
+    """Actively wake sleeping iOS/Android/IoT devices via mDNS + SSDP + UDP/TCP knock and harvest .local names."""
+    ip_to_host: dict[str, str] = {}
+    try:
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+        sk.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sk.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
+        sk.settimeout(0.2)
+        for svc in ("_apple-mobdev2._tcp.local", "_companion-link._tcp.local", "_services._dns-sd._udp.local", "_airplay._tcp.local"):
+            try:
+                sk.sendto(_build_mdns_query(svc, 12), ("224.0.0.251", 5353))
+            except OSError:
+                pass
+        deadline = time.monotonic() + listen_sec
+        while time.monotonic() < deadline:
+            try:
+                data, addr = sk.recvfrom(2048)
+                src_ip = addr[0]
+                if IPV4_LAN_RE.match(src_ip):
+                    txt = data.decode("latin1", errors="ignore")
+                    m = re.search(r"([A-Za-z0-9][A-Za-z0-9_-]{2,31})\.local", txt)
+                    if m and src_ip not in ip_to_host:
+                        cand = m.group(1)
+                        if not cand.startswith("_"):
+                            ip_to_host[src_ip] = cand
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+        sk.close()
+    except Exception:
+        pass
+
+    try:
+        ss = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        ss.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
+        msg = b"M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: ssdp:all\r\n\r\n"
+        ss.sendto(msg, ("239.255.255.250", 1900))
+        ss.close()
+    except Exception:
+        pass
+
+    v4_ips = [ip for ip in known_ips if IPV4_LAN_RE.match(ip)][:48]
+    if v4_ips:
+        def _knock(ip: str) -> None:
+            try:
+                u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                u.sendto(b"\x00", (ip, 5353))
+                u.close()
+            except Exception:
+                pass
+            try:
+                with socket.create_connection((ip, 62078), timeout=0.18):
+                    pass
+            except Exception:
+                pass
+        try:
+            with ThreadPoolExecutor(max_workers=20) as pool:
+                list(pool.map(_knock, v4_ips))
+        except Exception:
+            pass
+
+    return ip_to_host
 
 
 class AdGuardClient:
@@ -389,6 +475,9 @@ class LanAndDnsWatcher:
         self._last_classify_ts: float = 0.0
         self._threat_filter_map: dict[int, str] = {}
         self._threat_filter_ts: float = 0.0
+        self.live_online_macs: set[str] = set()
+        self.last_scan_stats: dict[str, Any] = {}
+        self._scan_cycle_num: int = 0
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -407,18 +496,35 @@ class LanAndDnsWatcher:
             except Exception:
                 pass
 
-    def scan_lan_once(self) -> list[dict[str, Any]]:
+    def scan_lan_once(self, deep: bool = False) -> list[dict[str, Any]]:
+        """Real multi-stage active LAN discovery (mDNS/SSDP wake + ARP sweep + arping + strict IPv4 neigh)."""
+        t0 = time.monotonic()
+        self._scan_cycle_num += 1
+        do_wake = deep or (self._scan_cycle_num % 4 == 1)
+
         settings = load_settings()
         iface = settings.get("lan_interface", "eth0")
         found: dict[str, tuple[str, str]] = {}
 
-        # 1) arp-scan (gives MAC + IP + OUI vendor cleanly)
+        existing_devs = db.list_lan_devices()
+        known_v4_ips = [
+            (d.get("ip") or "").strip()
+            for d in existing_devs
+            if IPV4_LAN_RE.match((d.get("ip") or "").strip())
+        ]
+
+        mdns_hosts: dict[str, str] = {}
+        if do_wake:
+            mdns_hosts = _active_mdns_and_wake(known_v4_ips, listen_sec=0.9 if deep else 0.5)
+
+        retries = "3" if deep else "2"
+        timeout_ms = "600" if deep else "450"
         try:
             proc = subprocess.run(
-                ["arp-scan", "--localnet", f"--interface={iface}", "--retry=2", "--timeout=400"],
+                ["arp-scan", "--localnet", f"--interface={iface}", f"--retry={retries}", f"--timeout={timeout_ms}"],
                 capture_output=True,
                 text=True,
-                timeout=25,
+                timeout=30,
                 check=False,
             )
             for line in proc.stdout.splitlines():
@@ -427,28 +533,72 @@ class LanAndDnsWatcher:
                     ip = parts[0].strip()
                     mac = parts[1].strip().lower()
                     vendor = parts[2].strip() if len(parts) >= 3 else ""
-                    found[mac] = (ip, vendor)
+                    if vendor.lower() in ("(unknown)", "unknown"):
+                        vendor = ""
+                    if IPV4_LAN_RE.match(ip):
+                        found[mac] = (ip, vendor)
         except Exception:
             pass
 
-        # 2) Fallback / supplement from kernel neighbor table
+        if deep:
+            missed_trusted = [
+                (d.get("ip") or "").strip()
+                for d in existing_devs
+                if int(d.get("trusted") or 0) == 1
+                and (d.get("mac") or "").lower() not in found
+                and IPV4_LAN_RE.match((d.get("ip") or "").strip())
+            ][:16]
+            if missed_trusted:
+                def _arping_one(target_ip: str) -> tuple[str, str] | None:
+                    try:
+                        r = subprocess.run(
+                            ["arping", "-c", "2", "-w", "1", "-I", iface, target_ip],
+                            capture_output=True,
+                            text=True,
+                            timeout=3,
+                            check=False,
+                        )
+                        m = re.search(r"from\s+([0-9a-fA-F:]{17})", r.stdout)
+                        if m:
+                            return m.group(1).lower(), target_ip
+                    except Exception:
+                        pass
+                    return None
+                try:
+                    with ThreadPoolExecutor(max_workers=8) as pool:
+                        for res in pool.map(_arping_one, missed_trusted):
+                            if res:
+                                m_mac, m_ip = res
+                                if m_mac not in found:
+                                    found[m_mac] = (m_ip, "")
+                except Exception:
+                    pass
+
         try:
             proc = subprocess.run(
-                ["ip", "neigh", "show"], capture_output=True, text=True, timeout=5, check=False
+                ["ip", "-4", "neigh", "show", "dev", iface],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
             )
             for line in proc.stdout.splitlines():
                 tokens = line.split()
-                if "lladdr" in tokens:
-                    idx = tokens.index("lladdr")
-                    if idx + 1 < len(tokens):
-                        ip = tokens[0]
-                        mac = tokens[idx + 1].lower()
-                        if MAC_RE.match(mac) and mac not in found:
-                            found[mac] = (ip, "")
+                if "lladdr" not in tokens:
+                    continue
+                state = tokens[-1].upper() if tokens else ""
+                if state not in ("REACHABLE", "DELAY", "PROBE"):
+                    continue
+                idx = tokens.index("lladdr")
+                if idx + 1 < len(tokens):
+                    ip = tokens[0].strip()
+                    mac = tokens[idx + 1].strip().lower()
+                    if IPV4_LAN_RE.match(ip) and MAC_RE.match(mac) and mac not in found:
+                        found[mac] = (ip, "")
         except Exception:
             pass
 
-        existing_count = len(db.list_lan_devices())
+        existing_count = len(existing_devs)
         is_initial = existing_count == 0 and not self._baseline_done
 
         active_quar_map = {
@@ -456,8 +606,11 @@ class LanAndDnsWatcher:
             for q in db.list_quarantined_devices(active_only=True)
             if q.get("mac")
         }
+        ip_changes: list[dict[str, str]] = []
+        new_found_count = 0
+
         for mac, (ip, vendor) in found.items():
-            host = _resolve_hostname(ip)
+            host = mdns_hosts.get(ip) or _resolve_hostname(ip)
             dev, is_new = db.upsert_lan_device(
                 mac=mac,
                 ip=ip,
@@ -465,6 +618,29 @@ class LanAndDnsWatcher:
                 vendor=vendor,
                 default_trusted=1 if is_initial else 0,
             )
+            if is_new:
+                new_found_count += 1
+            if dev.get("_ip_changed"):
+                old_ip, new_ip = dev["_ip_changed"]
+                label = dev.get("notes") or dev.get("hostname") or dev.get("vendor") or mac
+                ip_changes.append({"mac": mac, "name": label, "old_ip": old_ip, "new_ip": new_ip})
+                db.add_timeline_event(
+                    kind="device_ip_changed",
+                    severity="info",
+                    title=f"IP acompanhado pelo MAC: {label} ({old_ip} → {new_ip})",
+                    question=f"Dispositivo {label} ({mac}) trocou de IP no DHCP e foi atualizado automaticamente.",
+                    evidence={"mac": mac, "ip_anterior": old_ip, "ip_novo": new_ip},
+                    entity_type="lan_device",
+                    entity_id=mac,
+                    status="resolved",
+                    source_id=f"tl_ip_drift_{mac}_{new_ip}",
+                    dedupe_seconds=300,
+                    sensor="lan_arp_watcher",
+                    category="inventario",
+                    confidence="confirmado",
+                    impact="Rastreamento automático de IP pelo endereço MAC.",
+                    situation="resolvido",
+                )
             if mac in active_quar_map and ip and active_quar_map[mac] != ip and self.on_quarantine_ip_drift:
                 try:
                     self.on_quarantine_ip_drift(mac, ip)
@@ -530,9 +706,22 @@ class LanAndDnsWatcher:
                     })
                 self._emit(alert)
 
+        self.live_online_macs = set(found.keys())
         self._baseline_done = True
         self.last_lan_scan = int(time.time())
-        return db.list_lan_devices()
+        all_devs = db.list_lan_devices()
+        self.last_scan_stats = {
+            "ts": self.last_lan_scan,
+            "deep": bool(deep),
+            "online_now": len(self.live_online_macs),
+            "total_known": len(all_devs),
+            "new_found": new_found_count,
+            "ip_changes": ip_changes,
+            "mdns_hosts": len(mdns_hosts),
+            "duration_sec": round(time.monotonic() - t0, 1),
+            "method": "ARP + mDNS + SSDP + arping + IPv4 Neigh" if deep else "ARP + IPv4 Neigh",
+        }
+        return all_devs
 
     def get_adguard_client(self) -> AdGuardClient:
         s = load_settings()

@@ -311,6 +311,7 @@ def reprocess_events() -> dict[str, Any]:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     db.init_db()
+    db.clean_polluted_lan_records()
     db.seed_detected_cameras()
     ensure_auth_tokens()
     lan_watcher.start()
@@ -345,7 +346,7 @@ async def lifespan(_app: FastAPI):
     wifi_wids.stop()
 
 
-UI_BUILD = "2026.12.16-v3.8"
+UI_BUILD = "2026.12.16-v3.9"
 
 
 app = FastAPI(
@@ -1298,19 +1299,31 @@ def api_run_daily_report_now():
 
 @app.get("/api/lan/devices")
 def api_lan_devices():
+    from .diagnostics import is_private_mac
     q_list = db.list_quarantined_devices(active_only=True)
     q_by_mac = {r["mac"]: r for r in q_list if r.get("mac")}
     q_by_ip = {r["ip"]: r for r in q_list if r.get("ip")}
+    live_macs = set(lan_watcher.live_online_macs)
+    last_scan_ts = int(lan_watcher.last_lan_scan or 0)
     devs = []
     for d in db.list_lan_devices():
         row = dict(d)
-        q_info = q_by_mac.get((row.get("mac") or "").lower()) or q_by_ip.get(row.get("ip") or "")
+        mac_l = (row.get("mac") or "").lower()
+        q_info = q_by_mac.get(mac_l) or q_by_ip.get(row.get("ip") or "")
         row["quarantined"] = bool(q_info)
         row["quarantine_info"] = q_info
+        row["is_private_mac"] = is_private_mac(mac_l)
+        if live_macs:
+            row["online"] = mac_l in live_macs
+        else:
+            row["online"] = bool(last_scan_ts and int(row.get("last_seen") or 0) >= last_scan_ts - 120)
         devs.append(row)
+    devs.sort(key=lambda x: (0 if x.get("online") else 1, -int(x.get("last_seen") or 0)))
     return {
         "devices": devs,
+        "online_count": sum(1 for x in devs if x.get("online")),
         "last_scan": lan_watcher.last_lan_scan,
+        "scan_stats": lan_watcher.last_scan_stats,
         "critical_status": critical_watcher.last_status,
         "type_labels": TYPE_LABELS,
         "quarantine": quarantine_manager.status(),
@@ -1607,8 +1620,22 @@ def api_lan_wol_mac(mac: str):
 
 @app.post("/api/lan/scan")
 def api_lan_scan_now():
-    devs = lan_watcher.scan_lan_once()
-    return {"ok": True, "count": len(devs), "devices": devs}
+    """Run a real deep active LAN scan (mDNS/SSDP wake + ARP sweep + arping + strict IPv4 neigh + classifier)."""
+    devs = lan_watcher.scan_lan_once(deep=True)
+    ag_cli = lan_watcher.get_adguard_client() if lan_watcher.adguard_online else None
+    try:
+        classify_all_lan_devices(adguard_client=ag_cli)
+    except Exception:
+        pass
+    stats = lan_watcher.last_scan_stats or {}
+    return {
+        "ok": True,
+        "count": len(devs),
+        "online_count": int(stats.get("online_now") or len(lan_watcher.live_online_macs)),
+        "ip_changes": stats.get("ip_changes") or [],
+        "stats": stats,
+        "devices": devs,
+    }
 
 
 class TrustDeviceReq(BaseModel):

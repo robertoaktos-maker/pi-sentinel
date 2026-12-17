@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Pi-Sentinel — Monitoramento de Rede</title>
   <meta name="theme-color" content="#2454E6" />
-  <meta name="pi-ui-build" content="2026.12.16-v3.8" />
+  <meta name="pi-ui-build" content="2026.12.16-v3.9" />
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/png" href="/static/favicon.png?v=5.1" />
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=5.1" />
@@ -141,7 +141,7 @@
         <section class="view active" id="view-overview" aria-labelledby="title-overview">
           <header class="page-header">
             <div>
-              <h1 class="page-title" id="title-overview">Visão geral <span id="ui-version-badge" class="badge badge-info" style="font-size:11px;vertical-align:middle;margin-left:6px;">v3.8</span></h1>
+              <h1 class="page-title" id="title-overview">Visão geral <span id="ui-version-badge" class="badge badge-info" style="font-size:11px;vertical-align:middle;margin-left:6px;">v3.9</span></h1>
               <div class="page-meta">
                 <span id="ov-monitor-badge" class="badge badge-neutral">Carregando</span>
                 <span id="ov-last-update">Última atualização: --</span>
@@ -390,7 +390,7 @@
               <button class="btn" type="button" id="btn-lan-identify" onclick="identifyLanNow()">Identificar aparelhos</button>
               <button class="btn" type="button" id="btn-lan-purge-ghosts" onclick="purgeLanGhosts()" title="Remover registros desconhecidos offline há mais de 24h">🧹 Limpar fantasmas</button>
               <button class="btn" type="button" id="btn-lan-wol-pc" onclick="sendWolDefault()">Ligar PC (WoL)</button>
-              <button class="btn btn-primary" type="button" onclick="scanLanNow()">Escanear rede</button>
+              <button class="btn btn-primary" type="button" id="btn-lan-scan-now" onclick="scanLanNow()">📡 Escanear rede agora</button>
             </div>
           </header>
 
@@ -466,6 +466,7 @@
               </div>
               <div class="filter-group" id="lan-filters">
                 <button class="filter-btn active" type="button" onclick="setLanFilter('all', this)">Todos</button>
+                <button class="filter-btn" type="button" onclick="setLanFilter('online', this)">🟢 Online agora</button>
                 <button class="filter-btn" type="button" onclick="setLanFilter('amazon', this)">Alexa / Fire TV</button>
                 <button class="filter-btn" type="button" onclick="setLanFilter('smart_plug', this)">Smart / IoT</button>
                 <button class="filter-btn" type="button" onclick="setLanFilter('camera_ip', this)">Câmeras</button>
@@ -1252,7 +1253,7 @@
 
   <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=10.3"></script>
-  <script src="/static/avatar-agent.js?v=3.8"></script>
+  <script src="/static/app.js?v=10.4"></script>
+  <script src="/static/avatar-agent.js?v=3.9"></script>
 </body>
 </html>
