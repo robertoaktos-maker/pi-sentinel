@@ -78,7 +78,7 @@ def get_host_ip() -> str:
         s.close()
         return ip
     except Exception:
-        return "192.168.0.100"
+        return "192.168.0.102"
 
 
 def probe_dns_detailed(
@@ -741,7 +741,7 @@ def diagnose_lan_device_event(event: dict[str, Any], adguard_client: Any = None)
         missing_sources.append({
             "source": f"Histórico DNS do aparelho ({ip})",
             "reason": "Nenhuma consulta recente deste IP registrada no AdGuard Home.",
-            "how_to_obtain": "Verifique se o aparelho usa o Pi (192.168.0.100) como DNS via DHCP.",
+            "how_to_obtain": f"Verifique se o aparelho usa o Pi ({get_host_ip()}) como DNS via DHCP.",
         })
 
     specific_steps: list[str] = []

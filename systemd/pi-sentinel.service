@@ -1,10 +1,14 @@
 [Unit]
-Description=Pi-Sentinel (LAN Defense, Passive Wi-Fi WIDS, AI Analyst & USB Dashboard)
+Description=Pi-Sentinel (LAN Defense, Passive Wi-Fi WIDS, AI SOC Analyst & USB Dashboard)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
+# Default remains root for direct UFW/iptables/raw-socket compatibility on existing Pis.
+# For full privilege separation, enable systemd/pi-sentinel-priv.service and switch to:
+#   User=pisentinel
+#   Group=pisentinel
 User=root
 WorkingDirectory=/opt/pi-sentinel
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -14,6 +18,17 @@ ExecStart=/opt/pi-sentinel/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 
 Restart=always
 RestartSec=4
 MemoryMax=220M
+
+# Systemd Hardening (zero extra RAM, compatible with LAN/Wi-Fi/UFW sensors)
+UMask=0027
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_PACKET AF_NETLINK
+ReadWritePaths=/opt/pi-sentinel/data /srv/usb /run
 
 [Install]
 WantedBy=multi-user.target

@@ -2,7 +2,10 @@
 
 const state = {
   view: "overview",
-  ip: window.location.hostname || "192.168.0.100",
+  ip: window.location.hostname || "192.168.0.102",
+  authUser: "",
+  authRole: "",
+  totpEnabled: false,
   lastSuccessTs: 0,
   overview: null,
   events: [],
@@ -26,7 +29,7 @@ const state = {
   aiHistory: [],
 };
 
-const VALID_VIEWS = ["overview", "lan", "dns", "wifi", "usb", "cameras", "ai", "settings"];
+const VALID_VIEWS = ["overview", "lan", "dns", "wifi", "usb", "cameras", "soc", "ai", "settings"];
 
 const DEFAULT_MODELS = {
   gemini: "gemini-3.5-flash-lite",
@@ -41,6 +44,21 @@ function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (m) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   }[m]));
+}
+
+/* Safe JS-string-inside-HTML-attribute escaper (blocks Stored XSS in onclick="fn('...')" even from rogue Wi-Fi SSIDs/hostnames) */
+function escJsAttr(s) {
+  return String(s ?? "")
+    .replace(/\\/g, "\\\\")
+    .replace(/'/g, "\\u0027")
+    .replace(/"/g, "\\u0022")
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026")
+    .replace(/\r/g, "\\u000d")
+    .replace(/\n/g, "\\u000a")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
 }
 
 function fmtClock(ts) {
@@ -284,6 +302,7 @@ function navigate(view) {
   if (view === "wifi") loadWifi();
   if (view === "usb") loadUsb();
   if (view === "cameras") loadCameras();
+  if (view === "soc") loadSocCenter();
   if (view === "ai") { renderAiHistory(); loadAiEvidence(); }
   if (view === "settings") loadSettings();
   window.SentinelAvatar?.onNavigate(view);
@@ -396,6 +415,12 @@ function renderOverview(d) {
   // Sidebar & External links
   document.getElementById("sb-host").textContent = ip;
   document.getElementById("sb-temp").textContent = `${sys.temp_c ?? "--"}°C`;
+  const sbClk = document.getElementById("sb-clock");
+  if (sbClk) {
+    const mhz = sys.cpu_clock_mhz != null ? `${sys.cpu_clock_mhz} MHz` : "--";
+    const vlt = sys.core_volts != null ? `${Number(sys.core_volts).toFixed(2)}V` : "--";
+    sbClk.textContent = `${mhz} • ${vlt}`;
+  }
   document.getElementById("sb-ram").textContent = `${sys.mem_used_mb || 0}/${sys.mem_total_mb || 0} MB`;
   document.getElementById("nav-ext-files").href = `http://${ip}:${d.filebrowser_port}`;
   document.getElementById("nav-ext-adguard").href = `http://${ip}:${d.adguard.port}`;
@@ -508,12 +533,20 @@ function renderOverview(d) {
   document.getElementById("ov-disk-meter").firstElementChild.style.width = `${diskUsedPct}%`;
 
   let powerPill = "";
+  if (sys.cpu_clock_mhz != null) {
+    const clkCls = sys.throttled_now ? "badge-crit" : "badge-ok";
+    const clkMax = sys.cpu_clock_max_mhz || 1200;
+    powerPill += `<span class="badge ${clkCls} mono">Clock CPU: ${sys.cpu_clock_mhz}/${clkMax} MHz${sys.throttled_now ? " (Reduzido)" : " (OK)"}</span>`;
+  }
+  if (sys.core_volts != null) {
+    powerPill += `<span class="badge ${sys.undervoltage_now ? "badge-crit" : "badge-ok"} mono">Tensão Core: ${Number(sys.core_volts).toFixed(4)}V</span>`;
+  }
   if (sys.undervoltage_now) {
-    powerPill = `<span class="badge badge-crit" title="vcgencmd get_throttled=${esc(sys.throttled_hex)}">Energia: Subtensão ativa (${esc(sys.throttled_hex)})</span>`;
+    powerPill += `<span class="badge badge-crit" title="vcgencmd get_throttled=${esc(sys.throttled_hex)}">Energia 5V: Subtensão ativa (${esc(sys.throttled_hex)})</span>`;
   } else if (sys.undervoltage_past) {
-    powerPill = `<span class="badge badge-warn" title="vcgencmd get_throttled=${esc(sys.throttled_hex)}">Energia: Subtensão desde o boot (${esc(sys.throttled_hex)})</span>`;
+    powerPill += `<span class="badge badge-warn" title="vcgencmd get_throttled=${esc(sys.throttled_hex)}">Energia 5V: Subtensão desde o boot (${esc(sys.throttled_hex)})</span>`;
   } else if (sys.throttled_hex) {
-    powerPill = `<span class="badge badge-ok">Energia: Normal (${esc(sys.throttled_hex)})</span>`;
+    powerPill += `<span class="badge badge-ok">Energia 5V: Normal (${esc(sys.throttled_hex)})</span>`;
   }
 
   let extraPills = powerPill;
@@ -895,10 +928,10 @@ function openEventDetail(eventId, extraDiag = null, aiExp = null) {
       <div class="drawer-actions">
         <div class="inline-form">
           <input class="input" id="drawer-dev-name" type="text" placeholder="Nome do dispositivo (ex.: Tomada sala)" aria-label="Nome do dispositivo" />
-          <button class="btn" type="button" onclick="drawerRenameDevice(${e.id}, '${esc(mac)}', 1)">Reconhecer e salvar</button>
+          <button class="btn" type="button" onclick="drawerRenameDevice(${e.id}, '${escJsAttr(mac)}', 1)">Reconhecer e salvar</button>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn" type="button" onclick="drawerTrustDevice(${e.id}, '${esc(mac)}', 1)">Marcar como reconhecido</button>
+          <button class="btn" type="button" onclick="drawerTrustDevice(${e.id}, '${escJsAttr(mac)}', 1)">Marcar como reconhecido</button>
           <button class="btn btn-danger" type="button" onclick="drawerSetEventStatus(${e.id}, 'investigating')">Manter em investigação</button>
         </div>
         <div class="cell-secondary">Qualquer isolamento deve ser feito explicitamente no roteador após confirmar o MAC no registro atual.</div>
@@ -918,7 +951,7 @@ function openEventDetail(eventId, extraDiag = null, aiExp = null) {
           <input class="input" id="drawer-wifi-apname" type="text" placeholder="Identificação (ex.: Roteador principal)" aria-label="Identificação do ponto de acesso" />
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn" type="button" onclick="registerWifiFromDrawer('${esc(bssid)}', '${esc(ssid)}')">Cadastrar BSSID no inventário</button>
+          <button class="btn" type="button" onclick="registerWifiFromDrawer('${escJsAttr(bssid)}', '${escJsAttr(ssid)}')">Cadastrar BSSID no inventário</button>
           ${diag?.can_confirm_impersonation ? `<button class="btn btn-danger" type="button" onclick="promptConfirmImpersonation(${e.id})">Confirmar imitação de rede</button>` : ""}
         </div>
       </div>`;
@@ -932,7 +965,7 @@ function openEventDetail(eventId, extraDiag = null, aiExp = null) {
   } else if (e.entity_type === "domain" && e.entity_id) {
     actionsHtml += `
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn btn-danger" type="button" onclick="blockDomain('${esc(e.entity_id)}')">Bloquear domínio</button>
+        <button class="btn btn-danger" type="button" onclick="blockDomain('${escJsAttr(e.entity_id)}')">Bloquear domínio</button>
         ${e.status !== "resolved" ? `<button class="btn" type="button" onclick="drawerSetEventStatus(${e.id}, 'resolved')">Marcar como resolvido</button>` : ""}
       </div>`;
   } else if (e.status !== "resolved") {
@@ -1137,7 +1170,7 @@ function openPostureDetail() {
       <th>${c.ok ? '<span class="badge badge-ok">Atendido</span>' : '<span class="badge badge-warn">Pendente</span>'}</th>
       <td>
         <div>${esc(c.label)}</div>
-        ${!c.ok && c.action ? `<button class="btn btn-sm" style="margin-top:6px;" type="button" onclick="closeDetail();navigate('${esc(c.action)}')">Abrir módulo</button>` : ""}
+        ${!c.ok && c.action ? `<button class="btn btn-sm" style="margin-top:6px;" type="button" onclick="closeDetail();navigate('${escJsAttr(c.action)}')">Abrir módulo</button>` : ""}
       </td>
     </tr>`).join("");
 
@@ -1440,7 +1473,7 @@ function renderLanTable() {
       : "";
     const brandDisplay = dev.device_brand || dev.vendor || "—";
     return `
-      <tr class="clickable" style="${dev.online ? "" : "opacity:0.72;"}" tabindex="0" onclick="openLanDeviceDetail('${esc(dev.mac)}')" onkeydown="if(event.key==='Enter'){openLanDeviceDetail('${esc(dev.mac)}');}">
+      <tr class="clickable" style="${dev.online ? "" : "opacity:0.72;"}" tabindex="0" onclick="openLanDeviceDetail('${escJsAttr(dev.mac)}')" onkeydown="if(event.key==='Enter'){openLanDeviceDetail('${escJsAttr(dev.mac)}');}">
         <td>
           <div class="cell-primary">${esc(title)}${watchBadge}${quarBadge}</div>
           <div style="margin-top:3px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
@@ -1455,16 +1488,16 @@ function renderLanTable() {
         <td>${trustBadge}</td>
         <td class="num" onclick="event.stopPropagation()">
           <div class="row-actions">
-            <button class="btn btn-sm" type="button" onclick="promptRenameLanDevice('${esc(dev.mac)}', ${tv}, '${esc(dev.notes || "")}')">Renomear</button>
-            <button class="btn btn-sm ${watched ? "btn-primary" : ""}" type="button" onclick="toggleLanWatch('${esc(dev.mac)}', ${!watched})" title="Alertar no Telegram se este aparelho ficar offline">${watched ? "Vigiando" : "Vigiar"}</button>
-            <button class="btn btn-sm" type="button" onclick="sendWol('${esc(dev.mac)}')" title="Enviar Wake-on-LAN">WoL</button>
+            <button class="btn btn-sm" type="button" onclick="promptRenameLanDevice('${escJsAttr(dev.mac)}', ${tv}, '${escJsAttr(dev.notes || "")}')">Renomear</button>
+            <button class="btn btn-sm ${watched ? "btn-primary" : ""}" type="button" onclick="toggleLanWatch('${escJsAttr(dev.mac)}', ${!watched})" title="Alertar no Telegram se este aparelho ficar offline">${watched ? "Vigiando" : "Vigiar"}</button>
+            <button class="btn btn-sm" type="button" onclick="sendWol('${escJsAttr(dev.mac)}')" title="Enviar Wake-on-LAN">WoL</button>
             ${isQuar
-              ? `<button class="btn btn-sm btn-primary" type="button" onclick="toggleQuarantineDevice('${esc(dev.mac)}', '${esc(dev.ip)}', false)" title="Liberar do bloqueio UFW e DNS">✅ Liberar</button>`
+              ? `<button class="btn btn-sm btn-primary" type="button" onclick="toggleQuarantineDevice('${escJsAttr(dev.mac)}', '${escJsAttr(dev.ip)}', false)" title="Liberar do bloqueio UFW e DNS">✅ Liberar</button>`
               : (tv !== 1
-                  ? `<button class="btn btn-sm btn-danger" type="button" onclick="toggleQuarantineDevice('${esc(dev.mac)}', '${esc(dev.ip)}', true)" title="Bloquear no Pi (UFW) + exibir tela de aviso no navegador (AdGuard DNS)">🔒 Quarentena</button>`
+                  ? `<button class="btn btn-sm btn-danger" type="button" onclick="toggleQuarantineDevice('${escJsAttr(dev.mac)}', '${escJsAttr(dev.ip)}', true)" title="Bloquear no Pi (UFW) + exibir tela de aviso no navegador (AdGuard DNS)">🔒 Quarentena</button>`
                   : "")
             }
-            <button class="btn btn-sm ${tv === 1 ? "" : "btn-primary"}" type="button" onclick="toggleLanTrust('${esc(dev.mac)}', ${tv === 1 ? 0 : 1})">
+            <button class="btn btn-sm ${tv === 1 ? "" : "btn-primary"}" type="button" onclick="toggleLanTrust('${escJsAttr(dev.mac)}', ${tv === 1 ? 0 : 1})">
               ${tv === 1 ? "Desmarcar" : "Confiável"}
             </button>
           </div>
@@ -1506,11 +1539,11 @@ function openLanDeviceDetail(mac) {
       <div class="drawer-actions">
         <div class="inline-form">
           <input class="input" id="lan-detail-name" type="text" value="${esc(dev.notes || "")}" placeholder="Nome do aparelho" aria-label="Nome do aparelho" />
-          <button class="btn btn-primary" type="button" onclick="saveLanNameFromDetail('${esc(dev.mac)}', ${tv})">Salvar nome</button>
+          <button class="btn btn-primary" type="button" onclick="saveLanNameFromDetail('${escJsAttr(dev.mac)}', ${tv})">Salvar nome</button>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn" type="button" onclick="toggleLanTrust('${esc(dev.mac)}', 1);closeDetail();">Marcar como confiável</button>
-          <button class="btn btn-danger" type="button" onclick="toggleLanTrust('${esc(dev.mac)}', -1);closeDetail();">Marcar para investigar</button>
+          <button class="btn" type="button" onclick="toggleLanTrust('${escJsAttr(dev.mac)}', 1);closeDetail();">Marcar como confiável</button>
+          <button class="btn btn-danger" type="button" onclick="toggleLanTrust('${escJsAttr(dev.mac)}', -1);closeDetail();">Marcar para investigar</button>
         </div>
       </div>
     </div>
@@ -1518,10 +1551,10 @@ function openLanDeviceDetail(mac) {
       <h3>🔒 Quarentena &amp; Contenção</h3>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
         ${dev.quarantined
-          ? `<button class="btn btn-sm btn-primary" type="button" onclick="toggleQuarantineDevice('${esc(dev.mac)}', '${esc(dev.ip)}', false);closeDetail();">✅ Liberar da Quarentena</button>`
-          : `<button class="btn btn-sm btn-danger" type="button" onclick="toggleQuarantineDevice('${esc(dev.mac)}', '${esc(dev.ip)}', true);closeDetail();">🔒 Colocar em Quarentena (UFW + Aviso)</button>`
+          ? `<button class="btn btn-sm btn-primary" type="button" onclick="toggleQuarantineDevice('${escJsAttr(dev.mac)}', '${escJsAttr(dev.ip)}', false);closeDetail();">✅ Liberar da Quarentena</button>`
+          : `<button class="btn btn-sm btn-danger" type="button" onclick="toggleQuarantineDevice('${escJsAttr(dev.mac)}', '${escJsAttr(dev.ip)}', true);closeDetail();">🔒 Colocar em Quarentena (UFW + Aviso)</button>`
         }
-        <button class="btn btn-sm" type="button" onclick="copyMacToClipboard('${esc(dev.mac)}')">📋 Copiar MAC</button>
+        <button class="btn btn-sm" type="button" onclick="copyMacToClipboard('${escJsAttr(dev.mac)}')">📋 Copiar MAC</button>
         <a class="btn btn-sm" href="http://192.168.0.1" target="_blank" rel="noopener">Roteador (Filtro MAC)</a>
       </div>
       <div class="cell-secondary" style="font-size:12px;">
@@ -1534,16 +1567,16 @@ function openLanDeviceDetail(mac) {
     <div class="detail-block">
       <h3>🔎 Raio-X Profundo &amp; DNS do IP</h3>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
-        <button class="btn btn-sm btn-primary" type="button" id="btn-deep-xray" onclick="runDeepXray('${esc(dev.mac)}', false)">🔎 Raio-X + DNS</button>
-        <button class="btn btn-sm" type="button" id="btn-deep-xray-ai" onclick="runDeepXray('${esc(dev.mac)}', true)">🧠 Dossiê Forense IA</button>
+        <button class="btn btn-sm btn-primary" type="button" id="btn-deep-xray" onclick="runDeepXray('${escJsAttr(dev.mac)}', false)">🔎 Raio-X + DNS</button>
+        <button class="btn btn-sm" type="button" id="btn-deep-xray-ai" onclick="runDeepXray('${escJsAttr(dev.mac)}', true)">🧠 Dossiê Forense IA</button>
       </div>
       <div id="lan-xray-out" class="cell-secondary">Analisa TTL/sistema, MAC aleatório, portas assinatura, domínios DNS no AdGuard e histórico do Honeypot.</div>
     </div>
     <div class="detail-block">
       <h3>Auditoria de portas TCP (LAN)</h3>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
-        <button class="btn btn-sm btn-primary" type="button" id="btn-port-audit" onclick="runPortAudit('${esc(dev.mac)}', false)">Auditar portas</button>
-        <button class="btn btn-sm" type="button" id="btn-port-audit-ai" onclick="runPortAudit('${esc(dev.mac)}', true)">Auditar + Parecer IA</button>
+        <button class="btn btn-sm btn-primary" type="button" id="btn-port-audit" onclick="runPortAudit('${escJsAttr(dev.mac)}', false)">Auditar portas</button>
+        <button class="btn btn-sm" type="button" id="btn-port-audit-ai" onclick="runPortAudit('${escJsAttr(dev.mac)}', true)">Auditar + Parecer IA</button>
       </div>
       <div id="lan-port-audit-out" class="cell-secondary">Verifica 17 portas comuns (SSH, Telnet, FTP, HTTP, SMB, RTSP, RDP, VNC) apenas na LAN.</div>
     </div>`);
@@ -1785,7 +1818,7 @@ function renderDnsServices() {
   if (cnt) cnt.textContent = `${blockedSet.size} bloqueado(s)`;
   grid.innerHTML = (ds.services || []).map((svc) => {
     const isBlocked = blockedSet.has(svc.id);
-    return `<button class="service-toggle-btn ${isBlocked ? "blocked" : ""}" type="button" onclick="toggleBlockedService('${esc(svc.id)}')">
+    return `<button class="service-toggle-btn ${isBlocked ? "blocked" : ""}" type="button" onclick="toggleBlockedService('${escJsAttr(svc.id)}')">
       <span class="service-toggle-dot"></span>
       <span>${esc(svc.name)}</span>
       <span class="cell-secondary" style="font-size:11px;">${isBlocked ? "Bloqueado" : "Liberado"}</span>
@@ -1895,8 +1928,8 @@ function renderDnsTable() {
       </td>
       <td class="num" style="white-space:nowrap;">
         ${r.blocked
-          ? `<button class="btn btn-sm btn-primary" type="button" onclick="allowDomain('${esc(r.domain)}')" title="Adicionar à lista de sites liberados (Whitelist)">✅ Liberar</button>`
-          : `<button class="btn btn-sm btn-danger" type="button" onclick="blockDomain('${esc(r.domain)}')">Bloquear</button>`}
+          ? `<button class="btn btn-sm btn-primary" type="button" onclick="allowDomain('${escJsAttr(r.domain)}')" title="Adicionar à lista de sites liberados (Whitelist)">✅ Liberar</button>`
+          : `<button class="btn btn-sm btn-danger" type="button" onclick="blockDomain('${escJsAttr(r.domain)}')">Bloquear</button>`}
       </td>
     </tr>`).join("");
 }
@@ -1913,8 +1946,8 @@ function renderDnsCustomRules(rules) {
   }
   bar.style.display = "block";
   const chips = [
-    ...allowed.map((x) => `<span class="badge badge-ok" style="display:inline-flex;align-items:center;gap:6px;margin:2px 4px 2px 0;">✅ ${esc(x.domain)} <button type="button" onclick="removeCustomDnsRule('${esc(x.rule)}','${esc(x.domain)}')" style="background:none;border:none;color:inherit;cursor:pointer;font-weight:700;padding:0 2px;" title="Remover regra">✕</button></span>`),
-    ...blocked.map((x) => `<span class="badge badge-crit" style="display:inline-flex;align-items:center;gap:6px;margin:2px 4px 2px 0;">🚫 ${esc(x.domain)} <button type="button" onclick="removeCustomDnsRule('${esc(x.rule)}','${esc(x.domain)}')" style="background:none;border:none;color:inherit;cursor:pointer;font-weight:700;padding:0 2px;" title="Remover bloqueio">✕</button></span>`),
+    ...allowed.map((x) => `<span class="badge badge-ok" style="display:inline-flex;align-items:center;gap:6px;margin:2px 4px 2px 0;">✅ ${esc(x.domain)} <button type="button" onclick="removeCustomDnsRule('${escJsAttr(x.rule)}','${escJsAttr(x.domain)}')" style="background:none;border:none;color:inherit;cursor:pointer;font-weight:700;padding:0 2px;" title="Remover regra">✕</button></span>`),
+    ...blocked.map((x) => `<span class="badge badge-crit" style="display:inline-flex;align-items:center;gap:6px;margin:2px 4px 2px 0;">🚫 ${esc(x.domain)} <button type="button" onclick="removeCustomDnsRule('${escJsAttr(x.rule)}','${escJsAttr(x.domain)}')" style="background:none;border:none;color:inherit;cursor:pointer;font-weight:700;padding:0 2px;" title="Remover bloqueio">✕</button></span>`),
   ].join("");
   bar.innerHTML = `<div style="font-size:12px;font-weight:600;margin-bottom:5px;color:var(--text-secondary);">Regras manuais ativas (Whitelist &amp; Bloqueios):</div><div>${chips}</div>`;
 }
@@ -2004,7 +2037,7 @@ function renderWifiInventoryTable(inventory) {
       <td>${esc(inv.ap_name || inv.ap_role)} <span class="badge badge-neutral">${esc(inv.ap_role)}</span></td>
       <td>${esc(inv.band || "—")}</td>
       <td class="col-hide-sm">${esc(inv.expected_security || "—")}</td>
-      <td class="num"><button class="btn btn-sm btn-danger" type="button" onclick="deleteWifiInventory('${esc(inv.bssid)}')">Remover</button></td>
+      <td class="num"><button class="btn btn-sm btn-danger" type="button" onclick="deleteWifiInventory('${escJsAttr(inv.bssid)}')">Remover</button></td>
     </tr>`).join("");
 }
 
@@ -2050,7 +2083,7 @@ function renderWifiTable() {
     const enc = ap.encryption || "Desconhecida";
     const secClass = enc.includes("WPA3") ? "badge-ok" : enc.includes("WPA2") ? "badge-primary" : (enc === "Aberta" || enc === "WEP") ? "badge-crit" : "badge-warn";
     return `
-      <tr class="clickable" tabindex="0" onclick="openWifiDetail('${esc(ap.bssid)}')" onkeydown="if(event.key==='Enter'){openWifiDetail('${esc(ap.bssid)}');}">
+      <tr class="clickable" tabindex="0" onclick="openWifiDetail('${escJsAttr(ap.bssid)}')" onkeydown="if(event.key==='Enter'){openWifiDetail('${escJsAttr(ap.bssid)}');}">
         <td>
           <div class="cell-primary">${esc(ap.ssid)}</div>
           ${ap.in_inventory ? `<span class="badge badge-ok" style="margin-top:3px;">Inventário (${esc(ap.inventory_role || "cadastrado")})</span>` : (ap.trusted ? '<span class="badge badge-neutral" style="margin-top:3px;">Fora do inventário</span>' : "")}
@@ -2061,7 +2094,7 @@ function renderWifiTable() {
         <td class="num mono">${ap.rssi} dBm</td>
         <td><span class="badge ${secClass}">${esc(enc)}</span></td>
         <td class="num" onclick="event.stopPropagation()">
-          <button class="btn btn-sm ${ap.in_inventory ? "" : "btn-primary"}" type="button" onclick="toggleWifiTrust('${esc(ap.bssid)}', ${!ap.in_inventory})">
+          <button class="btn btn-sm ${ap.in_inventory ? "" : "btn-primary"}" type="button" onclick="toggleWifiTrust('${escJsAttr(ap.bssid)}', ${!ap.in_inventory})">
             ${ap.in_inventory ? "Remover" : "Cadastrar no inventário"}
           </button>
         </td>
@@ -2094,7 +2127,7 @@ function openWifiDetail(bssid) {
     </div>
     <div class="detail-block">
       <h3>Ações</h3>
-      <button class="btn ${ap.trusted ? "" : "btn-primary"}" type="button" onclick="toggleWifiTrust('${esc(ap.bssid)}', ${!ap.trusted});closeDetail();">
+      <button class="btn ${ap.trusted ? "" : "btn-primary"}" type="button" onclick="toggleWifiTrust('${escJsAttr(ap.bssid)}', ${!ap.trusted});closeDetail();">
         ${ap.trusted ? "Remover da lista confiável" : "Marcar como rede confiável"}
       </button>
     </div>`);
@@ -2163,7 +2196,7 @@ async function loadUsb() {
           <td class="num">
             <div class="row-actions">
               <a class="btn btn-sm" href="${webUrl}/files/${encodeURIComponent(m.name)}" target="_blank" rel="noopener">Abrir</a>
-              <button class="btn btn-sm btn-danger" type="button" onclick="confirmEjectUsb('${esc(m.name)}')">Ejetar com segurança</button>
+              <button class="btn btn-sm btn-danger" type="button" onclick="confirmEjectUsb('${escJsAttr(m.name)}')">Ejetar com segurança</button>
             </div>
           </td>
         </tr>`).join("");
@@ -2179,7 +2212,7 @@ async function loadUsb() {
           <td>${esc(u.model)}${u.label ? ` (${esc(u.label)})` : ""}</td>
           <td class="mono">${esc(u.fstype)}</td>
           <td class="num mono">${esc(u.size)}</td>
-          <td class="num"><button class="btn btn-sm btn-primary" type="button" onclick="mountUsbNow('${esc(u.name)}')">Montar agora</button></td>
+          <td class="num"><button class="btn btn-sm btn-primary" type="button" onclick="mountUsbNow('${escJsAttr(u.name)}')">Montar agora</button></td>
         </tr>`).join("");
     } else {
       unmPanel.style.display = "none";
@@ -2663,35 +2696,37 @@ async function speakAlexaNow() {
 async function loadSettings() {
   try {
     const [s, ts, sec, alx] = await Promise.all([
-      api("/api/settings"),
+      api("/api/settings").catch(() => null),
       api("/api/tailscale").catch(() => null),
       api("/api/system/security").catch(() => null),
       api("/api/alexa/status").catch(() => null),
     ]);
-    const fields = [
-      "ai_provider", "ai_model", "ai_api_key", "ollama_url",
-      "telegram_bot_token", "telegram_chat_id",
-      "daily_report_enabled", "daily_report_time", "telegram_bot_interactive",
-      "wol_default_name", "wol_default_mac", "temp_alert_c", "disk_alert_pct", "arp_guard_enabled",
-      "speedtest_auto_enabled", "speedtest_min_dl_mbps",
-      "alexa_enabled", "alexa_provider", "alexa_token", "alexa_device", "alexa_webhook_url",
-      "alexa_speak_alerts", "alexa_quiet_start", "alexa_quiet_end",
-      "auth_enabled", "honeypot_enabled",
-      "adguard_user", "adguard_pass", "adguard_url",
-      "wifi_interface", "deauth_threshold",
-    ];
-    for (const f of fields) {
-      const el = document.getElementById(`cfg-${f}`);
-      if (el && s[f] !== undefined) {
-        el.value = typeof s[f] === "boolean" ? String(s[f]) : s[f];
+    if (s) {
+      const fields = [
+        "ai_provider", "ai_model", "ai_api_key", "ollama_url",
+        "telegram_bot_token", "telegram_chat_id",
+        "daily_report_enabled", "daily_report_time", "telegram_bot_interactive",
+        "wol_default_name", "wol_default_mac", "temp_alert_c", "disk_alert_pct", "arp_guard_enabled",
+        "speedtest_auto_enabled", "speedtest_min_dl_mbps",
+        "alexa_enabled", "alexa_provider", "alexa_token", "alexa_device", "alexa_webhook_url",
+        "alexa_speak_alerts", "alexa_quiet_start", "alexa_quiet_end",
+        "auth_enabled", "honeypot_enabled",
+        "adguard_user", "adguard_pass", "adguard_url",
+        "wifi_interface", "deauth_threshold",
+      ];
+      for (const f of fields) {
+        const el = document.getElementById(`cfg-${f}`);
+        if (el && s[f] !== undefined) {
+          el.value = typeof s[f] === "boolean" ? String(s[f]) : s[f];
+        }
       }
+      const deskInp = document.getElementById("cfg-desk-url");
+      if (deskInp && s.desk_token) {
+        deskInp.value = `${window.location.protocol}//${window.location.host}/desk?token=${s.desk_token}`;
+      }
+      onProviderChange();
+      onAlexaProviderChange();
     }
-    const deskInp = document.getElementById("cfg-desk-url");
-    if (deskInp && s.desk_token) {
-      deskInp.value = `http://${state.ip}:8000/desk?token=${s.desk_token}`;
-    }
-    onProviderChange();
-    onAlexaProviderChange();
     const alxBadge = document.getElementById("cfg-alexa-badge");
     if (alxBadge && alx) {
       alxBadge.className = alx.enabled && alx.configured ? "badge badge-ok" : alx.configured ? "badge badge-warn" : "badge badge-neutral";
@@ -2701,6 +2736,7 @@ async function loadSettings() {
     }
     if (ts) renderTailscaleBox(ts);
     if (sec) renderSystemSecurityBox(sec);
+    await loadSocGovernance();
   } catch (err) {
     showGlobalNotice("Falha ao carregar configurações.");
   }
@@ -2765,7 +2801,7 @@ function renderTailscaleBox(ts) {
         <span class="mono">IP Tailnet: <strong>${esc(ts.ip)}</strong></span>
         ${ts.dns_name ? `<span class="mono">(${esc(ts.dns_name)})</span>` : ""}
       </div>
-      <div class="cell-secondary">Acesse de fora de casa (4G): <code class="mono">http://${esc(ts.ip)}:8000</code> (Painel) e <code class="mono">http://${esc(ts.ip)}:8080</code> (pi_nas).</div>`;
+      <div class="cell-secondary">Acesse de fora de casa (4G): <code class="mono">${window.location.protocol}//${esc(ts.ip)}:8000</code> (Painel) e <code class="mono">http://${esc(ts.ip)}:8080</code> (pi_nas).</div>`;
   } else if (ts.auth_url) {
     box.innerHTML = `
       <div style="margin-bottom:8px;"><span class="badge badge-warn">Aguardando autenticação</span></div>
@@ -2924,6 +2960,7 @@ if ("serviceWorker" in navigator) {
     .catch(() => {});
 }
 const initialHash = (window.location.hash || "#overview").replace("#", "");
+loadAuthIdentity();
 navigate(VALID_VIEWS.includes(initialHash) ? initialHash : "overview");
 setInterval(() => {
   if (state.view === "overview") refreshOverview();
@@ -3534,6 +3571,22 @@ async function samplePiHealthNow() {
   }
 }
 
+async function clearOutageErrorsNow() {
+  const btn = document.getElementById("btn-pi-clear-outages");
+  if (btn) { btn.disabled = true; btn.textContent = "Limpando..."; }
+  try {
+    const r = await api("/api/system/outages/clear", { method: "POST" });
+    const c = r.cleared || {};
+    toast(`Erros apagados: ${c.alerts_deleted || 0} alerta(s), ${c.timeline_deleted || 0} evento(s) e ${c.power_samples_deleted || 0} amostra(s).`, "ok");
+    await refreshOverview();
+    if (typeof loadPiHealthHistory === "function") await loadPiHealthHistory(state.piHealthHours || 24);
+  } catch (err) {
+    toast(err.message || "Falha ao apagar erros.", "err");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "🧹 Apagar Erros"; }
+  }
+}
+
 function renderPiHealthChart(data) {
   const svg = document.getElementById("ov-pi-health-svg");
   const badge = document.getElementById("pi-power-badge");
@@ -3560,11 +3613,19 @@ function renderPiHealthChart(data) {
   const ramPctNow = cur.mem_total_mb ? Math.round((cur.mem_used_mb / cur.mem_total_mb) * 100) : 0;
   if (kpis) {
     const uvActive = Boolean(cur.undervoltage_now);
+    const uvPast = Boolean(cur.undervoltage_past);
+    const thNow = Boolean(cur.throttled_now);
+    const clkNow = cur.cpu_clock_mhz != null ? `${cur.cpu_clock_mhz}/${cur.cpu_clock_max_mhz || 1200} MHz` : "--";
+    const voltNow = cur.core_volts != null ? `${Number(cur.core_volts).toFixed(4)}V` : "--";
+    const pwrCls = uvActive ? "badge-crit" : uvPast ? "badge-warn" : "badge-ok";
+    const pwrLbl = uvActive ? "Subtensão ATIVA (<4.63V)" : uvPast ? `Histórico (${cur.throttled_hex || "0x50000"})` : "Normal (5V OK)";
     kpis.innerHTML = `
-      <span class="badge badge-neutral">🌡️ Atual: <strong>${cur.temp_c ?? "--"}°C</strong> (mín ${sm.min_temp ?? "--"}° / máx ${sm.max_temp ?? "--"}°)</span>
+      <span class="badge ${thNow ? "badge-crit" : "badge-ok"} mono">⚡ Clock CPU: <strong>${clkNow}</strong> ${thNow ? "(Throttled)" : "(OK)"}</span>
+      <span class="badge ${uvActive ? "badge-crit" : "badge-ok"} mono">🔋 Tensão Core: <strong>${voltNow}</strong></span>
+      <span class="badge ${pwrCls}">🔌 Linha 5V: <strong>${pwrLbl}</strong></span>
+      <span class="badge badge-neutral">🌡️ Temp: <strong>${cur.temp_c ?? "--"}°C</strong> (mín ${sm.min_temp ?? "--"}° / máx ${sm.max_temp ?? "--"}°)</span>
       <span class="badge badge-neutral">🧠 RAM: <strong>${cur.mem_used_mb ?? "--"}/${cur.mem_total_mb ?? "--"} MB (${ramPctNow}%)</strong></span>
-      <span class="badge badge-neutral">⚙️ Carga CPU: <strong>${cur.load_1m ?? "--"}</strong></span>
-      <span class="badge ${uvActive ? "badge-crit" : "badge-ok"}">🔌 Energia 5V: <strong>${uvActive ? "Subtensão ativa agora" : "Normalizada"}</strong></span>
+      <span class="badge badge-neutral">⚙️ Carga: <strong>${cur.load_1m ?? "--"}</strong></span>
     `;
   }
 
@@ -3631,5 +3692,487 @@ function renderPiHealthChart(data) {
     const midTs = samples[Math.floor(samples.length / 2)].ts;
     const lastTs = samples[samples.length - 1].ts;
     axis.innerHTML = `<span>${esc(fmtClock(firstTs))}</span><span>${esc(fmtClock(midTs))}</span><span>${esc(fmtClock(lastTs))} (Agora)</span>`;
+  }
+}
+
+/* ==================== SOC GOVERNANCE (RBAC, 2FA TOTP, SESSIONS & AUDIT LOG) ==================== */
+
+async function loadAuthIdentity() {
+  try {
+    const me = await api("/api/auth/me");
+    state.authUser = me.username || "";
+    state.authRole = me.role || "";
+    state.totpEnabled = Boolean(me.totp_enabled);
+    const el = document.getElementById("sb-user");
+    if (el) {
+      el.textContent = state.authUser ? `${state.authUser} (${state.authRole || "user"})` : "--";
+    }
+    const badge = document.getElementById("soc-totp-badge");
+    if (badge) {
+      badge.className = state.totpEnabled ? "badge badge-ok" : "badge badge-warn";
+      badge.textContent = state.totpEnabled ? "2FA: Ativo" : "2FA: Desativado";
+    }
+    const disBtn = document.getElementById("btn-totp-disable-toggle");
+    if (disBtn) disBtn.style.display = state.totpEnabled ? "inline-flex" : "none";
+    return me;
+  } catch (e) {
+    return null;
+  }
+}
+
+async function loadSocGovernance() {
+  const me = await loadAuthIdentity();
+  const role = me?.role || state.authRole || "";
+
+  // Active sessions (all authenticated users)
+  try {
+    const sr = await api("/api/auth/sessions");
+    const tbody = document.getElementById("soc-sessions-tbody");
+    if (tbody) {
+      const list = sr.sessions || [];
+      if (!list.length) {
+        tbody.innerHTML = `<tr><td colspan="5" class="cell-secondary">Nenhuma sessão ativa registrada.</td></tr>`;
+      } else {
+        tbody.innerHTML = list.map((s) => `
+          <tr>
+            <td class="mono">${esc(s.username)}${s.is_current ? ' <span class="badge badge-ok">Atual</span>' : ""}</td>
+            <td><span class="badge badge-neutral">${esc(s.role)}</span></td>
+            <td class="mono">${esc(s.ip || "--")}</td>
+            <td class="mono">${esc(fmtShortTime(s.last_seen_at))}</td>
+            <td><button class="btn btn-sm" type="button" onclick="revokeActiveSession('${escJsAttr(s.jti)}')">Revogar</button></td>
+          </tr>
+        `).join("");
+      }
+    }
+  } catch (_) {}
+
+  // Users / RBAC (admin only)
+  const usersPanel = document.getElementById("panel-soc-users");
+  if (usersPanel) {
+    if (role === "admin") {
+      usersPanel.style.display = "block";
+      try {
+        const ur = await api("/api/users");
+        const users = ur.users || [];
+        const cnt = document.getElementById("soc-users-count");
+        if (cnt) cnt.textContent = `${users.length} usuário(s)`;
+        const tbody = document.getElementById("soc-users-tbody");
+        if (tbody) {
+          tbody.innerHTML = users.map((u) => `
+            <tr>
+              <td class="mono"><strong>${esc(u.username)}</strong></td>
+              <td><span class="badge badge-neutral">${esc(u.role)}</span></td>
+              <td>${u.totp_enabled ? '<span class="badge badge-ok">Ativo</span>' : '<span class="badge badge-neutral">Off</span>'}</td>
+              <td>${u.disabled ? '<span class="badge badge-crit">Desativado</span>' : '<span class="badge badge-ok">Ativo</span>'}</td>
+              <td class="mono">${u.last_login_at ? esc(fmtShortTime(u.last_login_at)) : "Nunca"}</td>
+              <td>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button class="btn btn-sm" type="button" onclick="toggleSocUserDisabled('${escJsAttr(u.username)}', ${!u.disabled})">${u.disabled ? "Reativar" : "Desativar"}</button>
+                  ${u.username !== state.authUser ? `<button class="btn btn-sm" type="button" onclick="deleteSocUser('${escJsAttr(u.username)}')">Excluir</button>` : ""}
+                </div>
+              </td>
+            </tr>
+          `).join("");
+        }
+      } catch (_) {}
+    } else {
+      usersPanel.style.display = "none";
+    }
+  }
+
+  // Immutable Audit Log (analyst & admin)
+  const auditPanel = document.getElementById("panel-soc-audit");
+  if (auditPanel) {
+    if (role === "admin" || role === "analyst") {
+      auditPanel.style.display = "block";
+      try {
+        const ar = await api("/api/audit?limit=40");
+        renderAuditChainBadge(ar.chain);
+        const tbody = document.getElementById("soc-audit-tbody");
+        const rows = ar.entries || [];
+        if (tbody) {
+          if (!rows.length) {
+            tbody.innerHTML = `<tr><td colspan="7" class="cell-secondary">Nenhum evento de auditoria ainda.</td></tr>`;
+          } else {
+            tbody.innerHTML = rows.map((e) => {
+              const stCls = e.status === "ok" ? "badge-ok" : e.status === "denied" ? "badge-crit" : "badge-warn";
+              return `
+                <tr>
+                  <td class="mono">${esc(fmtShortTime(e.ts))}</td>
+                  <td class="mono">${esc(e.actor)} <span class="cell-secondary">(${esc(e.role || "-")})</span></td>
+                  <td class="mono">${esc(e.action)}</td>
+                  <td class="mono">${esc(e.target || "--")}</td>
+                  <td class="mono">${esc(e.ip || "--")}</td>
+                  <td><span class="badge ${stCls}">${esc(e.status)}</span></td>
+                  <td class="mono cell-secondary" title="${esc(e.entry_hash)}">${esc((e.entry_hash || "").slice(0, 10))}…</td>
+                </tr>
+              `;
+            }).join("");
+          }
+        }
+      } catch (_) {}
+    } else {
+      auditPanel.style.display = "none";
+    }
+  }
+}
+
+function renderAuditChainBadge(chain) {
+  const b = document.getElementById("soc-audit-badge");
+  if (!b || !chain) return;
+  if (chain.ok) {
+    b.className = "badge badge-ok";
+    b.textContent = `Cadeia SHA-256 íntegra (${chain.total} registros)`;
+  } else {
+    b.className = "badge badge-crit";
+    b.textContent = `ALERTA: Cadeia violada no ID #${chain.first_broken_id}`;
+  }
+}
+
+async function verifyAuditChainNow() {
+  try {
+    const chain = await api("/api/audit/verify");
+    renderAuditChainBadge(chain);
+    toast(chain.ok ? `Integridade verificada: ${chain.total} registros íntegros.` : `Falha de integridade no registro #${chain.first_broken_id}: ${chain.reason}`, chain.ok ? "ok" : "err");
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+async function startTotpSetup() {
+  try {
+    const r = await api("/api/auth/totp/setup", { method: "POST" });
+    document.getElementById("soc-totp-secret").textContent = r.secret || "";
+    document.getElementById("soc-totp-uri").textContent = r.otpauth_uri || "";
+    document.getElementById("soc-totp-setup-box").style.display = "block";
+    document.getElementById("soc-totp-disable-box").style.display = "none";
+    toast("Chave 2FA gerada. Confirme com o código do aplicativo autenticador.", "ok");
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+async function enableTotpNow() {
+  const code = document.getElementById("soc-totp-code")?.value.trim() || "";
+  if (!code) { toast("Digite o código de 6 dígitos.", "err"); return; }
+  try {
+    await api("/api/auth/totp/enable", { method: "POST", body: JSON.stringify({ code }) });
+    document.getElementById("soc-totp-code").value = "";
+    document.getElementById("soc-totp-setup-box").style.display = "none";
+    toast("2FA (TOTP) ativado com sucesso!", "ok");
+    await loadSocGovernance();
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+function toggleTotpDisableBox() {
+  const el = document.getElementById("soc-totp-disable-box");
+  if (!el) return;
+  el.style.display = el.style.display === "none" ? "block" : "none";
+}
+
+async function disableTotpNow() {
+  const password = document.getElementById("soc-totp-dis-pw")?.value || "";
+  const code = document.getElementById("soc-totp-dis-code")?.value.trim() || "";
+  if (!password || !code) { toast("Informe a senha atual e o código 2FA.", "err"); return; }
+  try {
+    await api("/api/auth/totp/disable", { method: "POST", body: JSON.stringify({ password, code }) });
+    document.getElementById("soc-totp-dis-pw").value = "";
+    document.getElementById("soc-totp-dis-code").value = "";
+    document.getElementById("soc-totp-disable-box").style.display = "none";
+    toast("2FA desativado.", "ok");
+    await loadSocGovernance();
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+async function revokeActiveSession(jti) {
+  try {
+    await api(`/api/auth/sessions/${encodeURIComponent(jti)}`, { method: "DELETE" });
+    toast("Sessão revogada.", "ok");
+    await loadSocGovernance();
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+async function createSocUser() {
+  const username = document.getElementById("soc-new-u")?.value.trim() || "";
+  const role = document.getElementById("soc-new-r")?.value || "analyst";
+  const password = document.getElementById("soc-new-p")?.value || "";
+  if (!username || !password) { toast("Preencha usuário e senha forte.", "err"); return; }
+  try {
+    await api("/api/users", { method: "POST", body: JSON.stringify({ username, role, password }) });
+    document.getElementById("soc-new-u").value = "";
+    document.getElementById("soc-new-p").value = "";
+    toast(`Usuário '${username}' (${role}) criado.`, "ok");
+    await loadSocGovernance();
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+async function toggleSocUserDisabled(username, disabled) {
+  try {
+    await api(`/api/users/${encodeURIComponent(username)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ disabled }),
+    });
+    toast(disabled ? `Usuário '${username}' desativado.` : `Usuário '${username}' reativado.`, "ok");
+    await loadSocGovernance();
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+async function deleteSocUser(username) {
+  if (!confirm(`Excluir permanentemente o usuário '${username}'?`)) return;
+  try {
+    await api(`/api/users/${encodeURIComponent(username)}`, { method: "DELETE" });
+    toast(`Usuário '${username}' excluído.`, "ok");
+    await loadSocGovernance();
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+/* ==================== SOC CENTER (CASES, MITRE ATT&CK, KPIs & SIEM) ==================== */
+
+function fmtDurationSec(sec) {
+  const s = Number(sec || 0);
+  if (!s) return "--";
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.round(s / 60)} min`;
+  return `${(s / 3600).toFixed(1)} h`;
+}
+
+const CASE_STATUS_LABELS = {
+  new: ["Novo", "badge-crit"],
+  triaging: ["Triagem", "badge-warn"],
+  contained: ["Contido", "badge-neutral"],
+  resolved: ["Resolvido", "badge-ok"],
+  false_positive: ["Falso Positivo", "badge-neutral"],
+};
+
+async function loadSocCenter() {
+  const filter = document.getElementById("soc-case-filter")?.value || "";
+  try {
+    const [ov, siem] = await Promise.all([
+      api(filter ? `/api/soc/cases?status=${encodeURIComponent(filter)}` : "/api/soc/overview"),
+      api("/api/siem/events?limit=50").catch(() => ({ events: [], syslog: null })),
+    ]);
+    const m = ov.metrics || {};
+    const cases = ov.cases || [];
+    const syslog = ov.syslog || siem.syslog || {};
+
+    const navCnt = document.getElementById("nav-cnt-soc");
+    if (navCnt) navCnt.textContent = String(m.open_cases || 0);
+    const kOpen = document.getElementById("soc-kpi-open");
+    if (kOpen) kOpen.textContent = String(m.open_cases || 0);
+    const kCrit = document.getElementById("soc-kpi-crit");
+    if (kCrit) kCrit.textContent = `${m.critical_open || 0} críticos • ${m.high_open || 0} altos`;
+    const kMttd = document.getElementById("soc-kpi-mttd");
+    if (kMttd) kMttd.textContent = fmtDurationSec(m.mttd_sec);
+    const kMttr = document.getElementById("soc-kpi-mttr");
+    if (kMttr) kMttr.textContent = fmtDurationSec(m.mttr_sec);
+    const kTp = document.getElementById("soc-kpi-tp");
+    if (kTp) kTp.textContent = `Taxa VP: ${m.true_positive_rate_pct ?? 100}% (${m.resolved_true_positive || 0} VP / ${m.resolved_false_positive || 0} FP)`;
+    const kSiem = document.getElementById("soc-kpi-siem");
+    if (kSiem) kSiem.textContent = String(m.siem_events_24h || 0);
+    const kSys = document.getElementById("soc-kpi-syslog");
+    if (kSys) kSys.textContent = syslog.running ? `Syslog UDP :${syslog.port} ativo` : `Syslog UDP inativo`;
+
+    const sysBadge = document.getElementById("soc-syslog-badge");
+    if (sysBadge) {
+      sysBadge.className = syslog.running ? "badge badge-ok" : "badge badge-warn";
+      sysBadge.textContent = syslog.running
+        ? `Syslog UDP :${syslog.port} (${syslog.received_count || 0} rx)`
+        : "Syslog desativado";
+    }
+
+    const topEl = document.getElementById("soc-top-mitre");
+    if (topEl) {
+      const tops = m.top_mitre || [];
+      topEl.innerHTML = tops.length
+        ? tops.map((t) => `<span class="badge badge-neutral mono" title="${esc(t.name)}">${esc(t.id)} · ${esc(t.name)} (${t.count})</span>`).join("")
+        : `<span class="cell-secondary">Nenhuma técnica MITRE ATT&CK correlacionada ainda.</span>`;
+    }
+
+    const cBody = document.getElementById("soc-cases-tbody");
+    if (cBody) {
+      if (!cases.length) {
+        cBody.innerHTML = `<tr><td colspan="7" class="cell-secondary">Nenhum caso SOC neste filtro. Use "Correlacionar agora" ou "Testar Syslog" para ver o motor em ação.</td></tr>`;
+      } else {
+        cBody.innerHTML = cases.map((c) => {
+          const [stLbl, stCls] = CASE_STATUS_LABELS[c.status] || [c.status, "badge-neutral"];
+          const rCls = c.risk_score >= 75 ? "badge-crit" : c.risk_score >= 45 ? "badge-warn" : "badge-neutral";
+          const mitreBadges = (c.mitre_techniques || [])
+            .map((t) => `<span class="badge badge-neutral mono" title="${esc(t.name || "")}">${esc(t.id || "")}</span>`)
+            .join(" ");
+          return `
+            <tr>
+              <td>
+                <a href="#" onclick="openSocCaseDetail(${c.id});return false;" style="color:var(--text);font-weight:600;text-decoration:none;">#${c.id} · ${esc(c.title)}</a>
+                <div class="cell-secondary">${c.event_count || 1} evento(s) • ${esc(fmtShortTime(c.updated_at))}</div>
+              </td>
+              <td class="mono">${esc(c.entity_id || "--")}</td>
+              <td><span class="badge ${rCls} mono">${c.risk_score}/100</span></td>
+              <td>${mitreBadges || "--"}</td>
+              <td class="mono cell-secondary">${esc((c.sensors || []).join(", "))}</td>
+              <td><span class="badge ${stCls}">${esc(stLbl)}</span></td>
+              <td>
+                <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                  <button class="btn btn-sm" type="button" onclick="analyzeSocCaseWithAi(${c.id})">🤖 IA</button>
+                  ${c.status === "new" ? `<button class="btn btn-sm" type="button" onclick="setSocCaseStatus(${c.id},'triaging')">Triar</button>` : ""}
+                  ${c.status !== "contained" && c.status !== "resolved" && c.status !== "false_positive" ? `<button class="btn btn-sm" type="button" onclick="containSocCaseWithAi(${c.id})">🔒 Conter</button>` : ""}
+                  ${c.status !== "resolved" ? `<button class="btn btn-sm" type="button" onclick="setSocCaseStatus(${c.id},'resolved')">Resolver</button>` : ""}
+                  ${c.status !== "false_positive" ? `<button class="btn btn-sm" type="button" onclick="setSocCaseStatus(${c.id},'false_positive')">FP</button>` : ""}
+                </div>
+              </td>
+            </tr>
+          `;
+        }).join("");
+      }
+    }
+
+    const sBody = document.getElementById("soc-siem-tbody");
+    if (sBody) {
+      const evs = siem.events || [];
+      if (!evs.length) {
+        sBody.innerHTML = `<tr><td colspan="6" class="cell-secondary">Nenhum evento SIEM recebido ainda. Aponte o Syslog do roteador para UDP :${syslog.port || 1514} ou ative o Micro-Agente no PC Windows.</td></tr>`;
+      } else {
+        sBody.innerHTML = evs.map((e) => {
+          const sevCls = e.severity === "critical" ? "badge-crit" : (e.severity === "high" || e.severity === "warn") ? "badge-warn" : "badge-neutral";
+          return `
+            <tr>
+              <td class="mono">${esc(fmtShortTime(e.ts))}</td>
+              <td><span class="badge badge-neutral">${esc(e.source_type)}</span></td>
+              <td class="mono">${esc(e.source_host || e.source_ip || "--")}</td>
+              <td><span class="badge ${sevCls}">${esc(e.severity)}</span></td>
+              <td class="mono">${e.mitre_id ? `<span class="badge badge-neutral">${esc(e.mitre_id)}</span>` : "--"}</td>
+              <td>${esc(e.message)}</td>
+            </tr>
+          `;
+        }).join("");
+      }
+    }
+  } catch (err) {
+    toast(err.message || "Falha ao carregar Centro SOC.", "err");
+  }
+}
+
+async function openSocCaseDetail(caseId) {
+  try {
+    const c = await api(`/api/soc/cases/${caseId}`);
+    const evHtml = (c.events || []).map((e) => `
+      <div style="padding:8px;border:1px solid var(--border);border-radius:var(--radius-sm);margin-bottom:6px;">
+        <div style="display:flex;justify-content:space-between;gap:8px;font-size:12px;">
+          <strong class="mono">${esc(e.sensor)} · ${esc(e.mitre_id || e.kind)}</strong>
+          <span class="cell-secondary mono">${esc(fmtShortTime(e.ts))}</span>
+        </div>
+        <div style="margin-top:4px;font-size:13px;">${esc(e.title)}</div>
+      </div>
+    `).join("") || `<div class="cell-secondary">Sem eventos vinculados.</div>`;
+    const body = `
+      <div style="display:flex;flex-direction:column;gap:12px;">
+        <div>
+          <div class="cell-secondary">Entidade / Risco / Responsável</div>
+          <div class="mono" style="margin-top:4px;">${esc(c.entity_id)} • Risco ${c.risk_score}/100 • ${esc(c.assignee || "Não atribuído")}</div>
+        </div>
+        <div>
+          <label for="soc-case-notes">Notas do Analista</label>
+          <textarea class="input" id="soc-case-notes" rows="3" style="width:100%;margin-top:4px;">${esc(c.notes || "")}</textarea>
+          <button class="btn btn-primary btn-sm" type="button" style="margin-top:6px;" onclick="saveSocCaseNotes(${c.id})">Salvar nota</button>
+        </div>
+        <div>
+          <div class="cell-secondary" style="margin-bottom:6px;">Evidências Correlacionadas (${(c.events || []).length})</div>
+          ${evHtml}
+        </div>
+      </div>
+    `;
+    openDetail(`Caso SOC #${c.id}`, body);
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+async function saveSocCaseNotes(caseId) {
+  const notes = document.getElementById("soc-case-notes")?.value || "";
+  try {
+    await api(`/api/soc/cases/${caseId}`, { method: "PATCH", body: JSON.stringify({ notes }) });
+    toast("Nota do caso salva.", "ok");
+    await loadSocCenter();
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+async function setSocCaseStatus(caseId, status) {
+  try {
+    await api(`/api/soc/cases/${caseId}`, { method: "PATCH", body: JSON.stringify({ status }) });
+    toast(`Caso #${caseId} atualizado para '${status}'.`, "ok");
+    await loadSocCenter();
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+async function correlateSocNow() {
+  try {
+    const r = await api("/api/soc/correlate", { method: "POST" });
+    toast(`Correlação executada (${r.processed || 0} eventos analisados).`, "ok");
+    await loadSocCenter();
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+async function sendTestSyslog() {
+  try {
+    await api("/api/siem/syslog/test", { method: "POST", body: JSON.stringify({}) });
+    toast("Evento Syslog de teste ingerido e correlacionado!", "ok");
+    await loadSocCenter();
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+function runSocAiSweep() {
+  if (window.SentinelAvatar && window.SentinelAvatar.openActionsHub && window.SentinelAvatar.runCommand) {
+    window.SentinelAvatar.openActionsHub("varredura soc");
+    window.SentinelAvatar.runCommand("varredura soc");
+  }
+}
+
+async function analyzeSocCaseWithAi(caseId) {
+  window.SentinelAvatar?.setAnalyzing(`Analisando Caso SOC #${caseId}`, "IA correlacionando evidências e técnicas MITRE ATT&CK...");
+  openDetail(`Análise IA — Caso SOC #${caseId}`, `<div class="cell-secondary">Consultando IA para gerar dossiê forense MITRE ATT&CK e plano de contenção...</div>`);
+  try {
+    const r = await api(`/api/soc/cases/${caseId}/analyze`, { method: "POST" });
+    window.SentinelAvatar?.setAnalysisResult(Boolean(r.ok), r.text || "", r.model || r.provider || "Gemini");
+    const html = `
+      <div style="display:flex;flex-direction:column;gap:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <span class="badge ${r.ok ? "badge-ok" : "badge-warn"}">Modelo: ${esc(r.model || r.provider || "IA")}</span>
+          <button class="btn btn-sm" type="button" onclick="containSocCaseWithAi(${caseId})">🔒 Conter Caso (Quarentena L2)</button>
+        </div>
+        <div class="ai-entry">${renderMarkdown(r.text || "Sem parecer.")}</div>
+      </div>
+    `;
+    openDetail(`Dossiê IA — Caso SOC #${caseId}`, html);
+    await loadSocCenter();
+  } catch (err) {
+    window.SentinelAvatar?.setAnalysisResult(false, err.message || "Falha na análise IA");
+    openDetail(`Análise IA — Caso SOC #${caseId}`, `<div class="badge badge-crit">${esc(err.message || "Falha na análise")}</div>`);
+  }
+}
+
+function containSocCaseWithAi(caseId) {
+  if (window.SentinelAvatar && window.SentinelAvatar.openActionsHub && window.SentinelAvatar.runCommand) {
+    const cmd = `conter caso ${caseId}`;
+    window.SentinelAvatar.openActionsHub(cmd);
+    window.SentinelAvatar.runCommand(cmd);
   }
 }

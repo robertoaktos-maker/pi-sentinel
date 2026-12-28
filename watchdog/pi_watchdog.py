@@ -13,6 +13,7 @@ import argparse
 import concurrent.futures
 import json
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -29,13 +30,25 @@ CONFIG_FILE = WATCHDOG_DIR / "watchdog_config.json"
 LOG_FILE = WATCHDOG_DIR / "watchdog.log"
 
 DEFAULT_CONFIG: dict[str, Any] = {
-    "pi_ip": "192.168.0.100",
+    "pi_ip": "192.168.0.102",
+    "pi_port": 8000,
+    "pi_scheme": "https",
+    "ca_cert": str(WATCHDOG_DIR.parent / ".pi-local" / "pi-sentinel-ca.crt"),
     "interval_sec": 20,
     "watchdog_token": "",
     "telegram_bot_token": "",
     "telegram_chat_id": "",
     "windows_notifications": True,
+    "edr_telemetry_enabled": True,
+    "edr_interval_sec": 60,
 }
+
+
+def _build_ssl_context(ca_cert: str = "") -> ssl.SSLContext | None:
+    p = Path(ca_cert) if ca_cert else None
+    if p and p.exists():
+        return ssl.create_default_context(cafile=str(p))
+    return None
 
 
 def load_config() -> dict[str, Any]:
@@ -122,13 +135,14 @@ def notify_telegram(cfg: dict[str, Any], text: str) -> None:
         pass
 
 
-def probe_http(url: str, timeout: float = 4.0) -> tuple[bool, str]:
+def probe_http(url: str, timeout: float = 4.0, ssl_ctx: ssl.SSLContext | None = None) -> tuple[bool, str]:
     t0 = time.monotonic()
     try:
         req = urllib.request.Request(url, method="GET")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=ssl_ctx if url.startswith("https://") else None) as resp:
             ms = round((time.monotonic() - t0) * 1000, 1)
-            return True, f"HTTP {resp.status} ({ms} ms)"
+            proto = "HTTPS" if url.startswith("https://") else "HTTP"
+            return True, f"{proto} {resp.status} ({ms} ms)"
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403):
             return True, f"HTTP {exc.code} (auth)"
@@ -172,7 +186,16 @@ def probe_dns_udp(host: str, port: int = 53, timeout: float = 3.0) -> tuple[bool
         sock.close()
 
 
-def send_heartbeat(pi_ip: str, dns_ok: bool, dns_detail: str, token: str = "", dns_ms: float | None = None) -> None:
+def send_heartbeat(
+    pi_ip: str,
+    dns_ok: bool,
+    dns_detail: str,
+    token: str = "",
+    dns_ms: float | None = None,
+    pi_port: int = 8000,
+    pi_scheme: str = "http",
+    ssl_ctx: ssl.SSLContext | None = None,
+) -> None:
     body = json.dumps({
         "host": socket.gethostname(),
         "dns_ok": dns_ok,
@@ -182,14 +205,15 @@ def send_heartbeat(pi_ip: str, dns_ok: bool, dns_detail: str, token: str = "", d
     headers = {"Content-Type": "application/json"}
     if token:
         headers["X-Watchdog-Token"] = token
+    url = f"{pi_scheme}://{pi_ip}:{pi_port}/api/watchdog/heartbeat"
     req = urllib.request.Request(
-        f"http://{pi_ip}:8000/api/watchdog/heartbeat",
+        url,
         data=body,
         headers=headers,
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=3):
+        with urllib.request.urlopen(req, timeout=3, context=ssl_ctx if pi_scheme == "https" else None):
             pass
     except Exception as exc:
         log_line(f"AVISO: heartbeat para o Pi falhou ({exc})")
@@ -257,18 +281,111 @@ def _gigabit_upload_mbps() -> float:
     return round((total * 8.0) / elapsed / 1_000_000.0, 1)
 
 
-def speedtest_worker_loop(pi_ip: str, token: str) -> None:
+def collect_windows_security_events(since_sec: int = 90) -> list[dict[str, Any]]:
+    """Collect high-signal Windows Security/System Event IDs (4625, 4720, 4732, 7045, 4698)."""
+    if sys.platform != "win32":
+        return []
+    ps_script = (
+        f"$since = (Get-Date).AddSeconds(-{int(since_sec)}); "
+        "$out = @(); "
+        "foreach ($spec in @(@{Log='Security'; Ids=@(4625,4720,4732,4698)}, @{Log='System'; Ids=@(7045)})) { "
+        "  try { "
+        "    $evts = Get-WinEvent -FilterHashtable @{LogName=$spec.Log; Id=$spec.Ids; StartTime=$since} -MaxEvents 25 -ErrorAction Stop; "
+        "    foreach ($e in $evts) { "
+        "      $out += [PSCustomObject]@{ "
+        "        record_id = [int64]$e.RecordId; "
+        "        event_id = [string]$e.Id; "
+        "        channel = [string]$spec.Log; "
+        "        ts = [int64]([DateTimeOffset]$e.TimeCreated).ToUnixTimeSeconds(); "
+        "        message = (($e.Message -replace '[\\r\\n]+',' ') -replace '\\s+',' ').Trim().Substring(0, [Math]::Min(240, (($e.Message -replace '[\\r\\n]+',' ') -replace '\\s+',' ').Trim().Length)) "
+        "      } "
+        "    } "
+        "  } catch {} "
+        "} "
+        "$out | ConvertTo-Json -Compress"
+    )
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_script],
+            capture_output=True,
+            text=True,
+            timeout=12,
+            check=False,
+        )
+        raw = (proc.stdout or "").strip()
+        if not raw:
+            return []
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            return [parsed]
+        return parsed if isinstance(parsed, list) else []
+    except Exception:
+        return []
+
+
+def edr_telemetry_loop(
+    pi_ip: str,
+    token: str,
+    interval_sec: int = 60,
+    pi_port: int = 8000,
+    pi_scheme: str = "http",
+    ssl_ctx: ssl.SSLContext | None = None,
+) -> None:
+    """Forwards critical Windows security events to Pi-Sentinel SIEM (/api/siem/endpoint-events)."""
+    if sys.platform != "win32" or not token:
+        return
+    host_name = socket.gethostname()
+    seen_records: set[tuple[str, int]] = set()
+    headers = {"Content-Type": "application/json", "X-Watchdog-Token": token}
+    while True:
+        try:
+            events = collect_windows_security_events(since_sec=max(90, interval_sec * 2))
+            fresh: list[dict[str, Any]] = []
+            for ev in events:
+                key = (str(ev.get("channel") or ""), int(ev.get("record_id") or 0))
+                if key[1] and key in seen_records:
+                    continue
+                if key[1]:
+                    seen_records.add(key)
+                fresh.append(ev)
+            if len(seen_records) > 2000:
+                seen_records.clear()
+            if fresh:
+                payload = json.dumps({"host_name": host_name, "events": fresh}, ensure_ascii=False).encode("utf-8")
+                req = urllib.request.Request(
+                    f"{pi_scheme}://{pi_ip}:{pi_port}/api/siem/endpoint-events",
+                    data=payload,
+                    headers=headers,
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=6, context=ssl_ctx if pi_scheme == "https" else None):
+                    pass
+                log_line(f"Micro-Agente EDR: {len(fresh)} evento(s) Windows enviado(s) ao SIEM do Pi-Sentinel.")
+        except Exception:
+            pass
+        time.sleep(max(30, int(interval_sec)))
+
+
+def speedtest_worker_loop(
+    pi_ip: str,
+    token: str,
+    pi_port: int = 8000,
+    poll_sec: float = 1.5,
+    pi_scheme: str = "http",
+    ssl_ctx: ssl.SSLContext | None = None,
+) -> None:
     """Polls Pi-Sentinel for Gigabit speedtest jobs (zero inbound firewall ports needed)."""
     host_name = socket.gethostname()
     headers = {"X-Watchdog-Token": token} if token else {}
+    ctx = ssl_ctx if pi_scheme == "https" else None
     while True:
         try:
             req = urllib.request.Request(
-                f"http://{pi_ip}:8000/api/watchdog/speedtest-job?host={urllib.parse.quote(host_name)}",
+                f"{pi_scheme}://{pi_ip}:{pi_port}/api/watchdog/speedtest-job?host={urllib.parse.quote(host_name)}",
                 headers=headers,
                 method="GET",
             )
-            with urllib.request.urlopen(req, timeout=4) as resp:
+            with urllib.request.urlopen(req, timeout=4, context=ctx) as resp:
                 data = json.loads(resp.read().decode("utf-8", errors="replace"))
             job_id = data.get("job_id")
             if job_id:
@@ -296,29 +413,47 @@ def speedtest_worker_loop(pi_ip: str, token: str) -> None:
 
                 post_headers = {"Content-Type": "application/json", **headers}
                 post_req = urllib.request.Request(
-                    f"http://{pi_ip}:8000/api/watchdog/speedtest-result",
+                    f"{pi_scheme}://{pi_ip}:{pi_port}/api/watchdog/speedtest-result",
                     data=json.dumps(result_payload).encode("utf-8"),
                     headers=post_headers,
                     method="POST",
                 )
-                with urllib.request.urlopen(post_req, timeout=8):
+                with urllib.request.urlopen(post_req, timeout=8, context=ctx):
                     pass
         except Exception:
             pass
-        time.sleep(1.5)
+        time.sleep(max(0.5, float(poll_sec)))
 
 
-def run_checks(pi_ip: str, watchdog_token: str = "") -> dict[str, dict[str, Any]]:
+def run_checks(
+    pi_ip: str,
+    watchdog_token: str = "",
+    pi_port: int = 8000,
+    pi_scheme: str = "http",
+    ssl_ctx: ssl.SSLContext | None = None,
+) -> dict[str, dict[str, Any]]:
     dns_ok, dns_detail, dns_ms = probe_dns_udp(pi_ip, 53)
     checks = {
-        "pi_sentinel": ("Pi-Sentinel (:8000)", *probe_http(f"http://{pi_ip}:8000/api/health")),
+        "pi_sentinel": (
+            f"Pi-Sentinel ({pi_scheme.upper()} :{pi_port})",
+            *probe_http(f"{pi_scheme}://{pi_ip}:{pi_port}/api/health", ssl_ctx=ssl_ctx),
+        ),
         "adguard_dns": ("AdGuard DNS (UDP/53)", dns_ok, dns_detail),
         "adguard_ui": ("AdGuard Painel (:3000)", *probe_http(f"http://{pi_ip}:3000/")),
         "filebrowser": ("FileBrowser NAS (:8080)", *probe_http(f"http://{pi_ip}:8080/")),
         "samba": ("Samba SMB (:445)", *probe_tcp(pi_ip, 445)),
     }
     if checks["pi_sentinel"][1]:
-        send_heartbeat(pi_ip, dns_ok, dns_detail, token=watchdog_token, dns_ms=dns_ms)
+        send_heartbeat(
+            pi_ip,
+            dns_ok,
+            dns_detail,
+            token=watchdog_token,
+            dns_ms=dns_ms,
+            pi_port=pi_port,
+            pi_scheme=pi_scheme,
+            ssl_ctx=ssl_ctx,
+        )
     return {
         k: {"name": name, "ok": ok, "detail": detail}
         for k, (name, ok, detail) in checks.items()
@@ -334,11 +469,16 @@ def main() -> int:
 
     cfg = load_config()
     pi_ip = args.ip or cfg["pi_ip"]
+    pi_port = int(cfg.get("pi_port") or 8000)
+    pi_scheme = str(cfg.get("pi_scheme") or "https").strip().lower()
+    ca_cert = str(cfg.get("ca_cert") or "").strip()
+    ssl_ctx = _build_ssl_context(ca_cert) if pi_scheme == "https" else None
     wd_token = (cfg.get("watchdog_token") or "").strip()
-    interval = max(5, args.interval or int(cfg.get("interval_sec", 20)))
+    interval = max(5, args.interval or int(cfg.get("check_interval_sec") or cfg.get("interval_sec") or 20))
+    speedtest_poll = float(cfg.get("speedtest_poll_sec") or 1.5)
 
     if args.once:
-        res = run_checks(pi_ip, watchdog_token=wd_token)
+        res = run_checks(pi_ip, watchdog_token=wd_token, pi_port=pi_port, pi_scheme=pi_scheme, ssl_ctx=ssl_ctx)
         all_ok = True
         for info in res.values():
             st = "OK   " if info["ok"] else "QUEDA"
@@ -347,17 +487,24 @@ def main() -> int:
             log_line(f"[{st}] {info['name']}: {info['detail']}")
         return 0 if all_ok else 2
 
-    log_line(f"Iniciando Vigia Externo do PC ({socket.gethostname()}) monitorando Pi em {pi_ip} a cada {interval}s...")
+    log_line(f"Iniciando Vigia Externo do PC ({socket.gethostname()}) monitorando Pi em {pi_scheme}://{pi_ip}:{pi_port} a cada {interval}s...")
     threading.Thread(
         target=speedtest_worker_loop,
-        args=(pi_ip, wd_token),
+        args=(pi_ip, wd_token, pi_port, speedtest_poll, pi_scheme, ssl_ctx),
         name="gigabit-speedtest-worker",
         daemon=True,
     ).start()
+    if cfg.get("edr_telemetry_enabled", True) and wd_token:
+        threading.Thread(
+            target=edr_telemetry_loop,
+            args=(pi_ip, wd_token, int(cfg.get("edr_interval_sec", 60)), pi_port, pi_scheme, ssl_ctx),
+            name="windows-edr-forwarder",
+            daemon=True,
+        ).start()
     prev_state: dict[str, bool] = {}
 
     while True:
-        res = run_checks(pi_ip, watchdog_token=wd_token)
+        res = run_checks(pi_ip, watchdog_token=wd_token, pi_port=pi_port, pi_scheme=pi_scheme, ssl_ctx=ssl_ctx)
         down_now: list[str] = []
         for key, info in res.items():
             cur = info["ok"]

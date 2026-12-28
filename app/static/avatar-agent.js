@@ -722,20 +722,24 @@
           </div>
 
           <form class="sa-act-form" id="sa-act-form">
-            <input class="sa-act-input" id="sa-act-input" type="text" placeholder="Ex.: corrigir erros | liberar site s.click.aliexpress.com | bloquear ip 192.168.0.25" autocomplete="off" />
+            <input class="sa-act-input" id="sa-act-input" type="text" placeholder="Ex.: varredura soc | analisar caso | analisar siem | bloquear ip 192.168.0.25" autocomplete="off" />
             <button class="sa-act-run-btn" id="sa-act-submit" type="submit">⚡ Executar</button>
           </form>
 
           <div class="sa-act-grid">
+            <button type="button" class="sa-act-chip heal" data-cmd="varredura soc">🛡️ Varredura & Análise SOC (IA)</button>
+            <button type="button" class="sa-act-chip" data-cmd="analisar caso">🧠 Analisar Casos SOC (IA)</button>
+            <button type="button" class="sa-act-chip" data-cmd="analisar siem">📡 Analisar SIEM / Syslog (IA)</button>
+            <button type="button" class="sa-act-chip" data-cmd="verificar auditoria">🔐 Verificar Audit SHA-256</button>
+            <button type="button" class="sa-act-chip" data-cmd="checar arp e honeypot">🎯 Checar ARP & Honeypot</button>
             <button type="button" class="sa-act-chip heal" data-cmd="corrigir erros">🛠️ Corrigir erros (Auto-Reparo)</button>
+            <button type="button" class="sa-act-chip" data-cmd="apagar erros de queda">🧹 Apagar Erros de Queda</button>
             <button type="button" class="sa-act-chip danger" id="sa-act-toggle-ipbox">🔒 Bloquear IP (Quarentena)</button>
             <button type="button" class="sa-act-chip" data-cmd="liberar todos">✅ Liberar Quarentena</button>
             <button type="button" class="sa-act-chip" data-cmd="auditar vulnerabilidades">🔍 Auditar Casa (UPnP)</button>
             <button type="button" class="sa-act-chip" data-cmd="escanear rede">📡 Escanear Rede LAN</button>
             <button type="button" class="sa-act-chip" data-cmd="testar velocidade">⚡ Speedtest Gigabit</button>
-            <button type="button" class="sa-act-chip" data-cmd="limpar fantasmas">🧹 Limpar Fantasmas</button>
             <button type="button" class="sa-act-chip" data-cmd="fazer backup">💾 Backup Agora</button>
-            <button type="button" class="sa-act-chip" data-cmd="ligar pc">💻 Ligar PC (WoL)</button>
           </div>
 
           <div class="sa-act-ip-box" id="sa-act-ip-box">
@@ -828,6 +832,18 @@
     return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
 
+  function escapeJsAttr(s) {
+    return String(s || "")
+      .replace(/\\/g, "\\\\")
+      .replace(/'/g, "\\u0027")
+      .replace(/"/g, "\\u0022")
+      .replace(/</g, "\\u003c")
+      .replace(/>/g, "\\u003e")
+      .replace(/&/g, "\\u0026")
+      .replace(/\r/g, "\\u000d")
+      .replace(/\n/g, "\\u000a");
+  }
+
   async function runAiActionCommand(command) {
     ensureActionsModal();
     const out = document.getElementById("sa-act-out");
@@ -886,7 +902,14 @@
             }).join("") + `</div>`;
         }
         if (r.action === "quarantine_ip" && r.ok && r.data && r.data.ip) {
-          extra = `<div style="margin-top:6px;"><button type="button" class="sa-act-chip" onclick="window.SentinelAvatar.runCommand('liberar ${escapeActHtml(r.data.ip)}')">✅ Desfazer / Liberar ${escapeActHtml(r.data.ip)}</button></div>`;
+          extra = `<div style="margin-top:6px;"><button type="button" class="sa-act-chip" onclick="window.SentinelAvatar.runCommand('liberar ${escapeJsAttr(r.data.ip)}')">✅ Desfazer / Liberar ${escapeActHtml(r.data.ip)}</button></div>`;
+        }
+        if (r.ai_analysis) {
+          const mdHtml = typeof window.renderMarkdown === "function"
+            ? window.renderMarkdown(r.ai_analysis)
+            : `<div style="white-space:pre-wrap;">${escapeActHtml(r.ai_analysis)}</div>`;
+          const mdlTag = r.ai_model ? `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;">🤖 Parecer IA (${escapeActHtml(r.ai_model)})</div>` : "";
+          extra += `<div style="margin-top:8px;padding:10px;border-radius:8px;background:rgba(15,23,42,0.55);border:1px solid rgba(56,189,248,0.28);font-size:12.5px;line-height:1.5;color:#e2e8f0;">${mdlTag}${mdHtml}</div>`;
         }
         return `<div class="sa-act-step"><span>${icon}</span><div style="flex:1;"><div>${escapeActHtml(r.summary)}</div>${extra}</div></div>`;
       }).join("");
@@ -901,6 +924,7 @@
       if (window.state && window.state.view === "lan" && typeof window.loadLan === "function") window.loadLan();
       if (window.state && window.state.view === "dns" && typeof window.loadDns === "function") window.loadDns();
       if (window.state && window.state.view === "usb" && typeof window.loadUsb === "function") window.loadUsb();
+      if (window.state && window.state.view === "soc" && typeof window.loadSocCenter === "function") window.loadSocCenter();
     } catch (err) {
       const msg = err && err.message ? err.message : "Erro ao executar comando.";
       setState("warning", "Ação não concluída", msg, { lockMs: 9000, notifyDock: true, dockMs: 8000, speak: msg });

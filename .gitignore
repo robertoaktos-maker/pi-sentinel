@@ -12,6 +12,12 @@ settings.json
 vuln_audit_latest.json
 watchdog/watchdog_config.json
 watchdog/watchdog.log
+.pi-local/
+*.key
+*.pem
+*.ppk
+id_ed25519*
+id_rsa*
 
 # Python & virtualenvs
 .venv/
@@ -27,3 +33,4 @@ __pycache__/
 *.tmp
 .DS_Store
 Thumbs.db
+desktop.ini

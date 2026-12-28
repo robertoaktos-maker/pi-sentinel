@@ -184,7 +184,12 @@ class LanHoneypot:
         mac, vendor = _lookup_mac(src_ip)
         hit = db.add_honeypot_hit(src_ip, mac, vendor, port, service_name, payload_txt)
 
-        # Dedupe timeline/Telegram alert per (IP, port) every 5 min
+        # Dedupe timeline/Telegram alert per (IP, port) every 5 min (bounded memory on Pi 3B)
+        if len(self._rate_limit) > 256:
+            self._rate_limit = {k: ts for k, ts in self._rate_limit.items() if now - ts < 300}
+            if len(self._rate_limit) > 512:
+                for old_k in sorted(self._rate_limit, key=self._rate_limit.get)[: len(self._rate_limit) - 512]:
+                    self._rate_limit.pop(old_k, None)
         if now - self._rate_limit.get(key, 0.0) < 300:
             return hit
         self._rate_limit[key] = now

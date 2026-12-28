@@ -1,0 +1,25 @@
+[Unit]
+Description=Pi-Sentinel Privileged Helper Daemon (Strict Allowlist Unix Socket)
+Before=pi-sentinel.service
+After=network.target
+
+[Service]
+Type=simple
+User=root
+Group=pisentinel
+WorkingDirectory=/opt/pi-sentinel
+RuntimeDirectory=pi-sentinel
+RuntimeDirectoryMode=0750
+Environment=PI_SENTINEL_PRIV_SOCK=/run/pi-sentinel/priv.sock
+ExecStart=/opt/pi-sentinel/.venv/bin/python -m app.priv_helper
+Restart=always
+RestartSec=3
+MemoryMax=32M
+UMask=0007
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelModules=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

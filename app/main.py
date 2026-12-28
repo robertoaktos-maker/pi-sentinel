@@ -18,10 +18,11 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import db
+from . import db, siem_collector, soc_engine
 from .ai_analyst import (
     analyze_alert_with_ai,
     analyze_image_with_ai,
+    analyze_soc_case_with_ai,
     ask_ai,
     build_network_snapshot,
     explain_investigation_with_ai,
@@ -35,17 +36,31 @@ from .arp_guard import ArpSpoofGuard
 from .auth import (
     SESSION_COOKIE,
     SESSION_TTL_SEC,
+    VALID_ROLES,
+    build_totp_uri,
     check_login_rate_limit,
     clear_login_failures,
+    create_session,
     create_session_token,
     ensure_auth_tokens,
+    generate_totp_secret,
     get_login_guard_status,
+    has_role,
     hash_password,
+    is_https_request,
+    is_same_origin_request,
+    is_setup_required,
     is_valid_desk_token,
     is_valid_watchdog_token,
     record_login_failure,
+    required_role_for_request,
+    revoke_session_token,
+    validate_password_strength,
+    validate_username,
     verify_password,
+    verify_session,
     verify_session_token,
+    verify_totp,
 )
 from .backup_manager import create_backup, list_backups, resolve_backup_file_for_download
 from .cameras_manager import capture_snapshot, probe_camera_rtsp_port, sync_camera_ip_by_mac
@@ -149,6 +164,30 @@ def _should_notify_telegram(alert: dict[str, Any]) -> bool:
 
 def _handle_new_alert(alert: dict[str, Any]) -> None:
     def worker() -> None:
+        try:
+            ev_cat = (alert.get("event_category") or "").lower()
+            src_id = str(alert.get("source_id") or "")
+            sev = str(alert.get("severity") or "info").lower()
+            is_sec = ev_cat == "seguranca" or src_id.startswith(
+                ("alert_hp_", "arp_", "auth_bf_", "ssh_bf_", "wifi_deauth_", "wifi_eviltwin_", "dns_threat_", "alert_vuln_")
+            )
+            if is_sec:
+                entity = (
+                    str(alert.get("entity_id") or "").strip()
+                    or src_id.split("_")[-1]
+                    or str(alert.get("category") or "lan")
+                )
+                soc_engine.ingest_security_signal(
+                    kind=src_id.split("_")[0] if src_id else "security_alert",
+                    sensor=str(alert.get("sensor") or alert.get("category") or "sentinel"),
+                    title=str(alert.get("title") or "Alerta de segurança"),
+                    entity_id=entity,
+                    severity=sev,
+                    source_id=src_id,
+                    details={"details": str(alert.get("details") or "")[:300]},
+                )
+        except Exception:
+            pass
         sev = alert.get("severity", "info")
         if _should_notify_telegram(alert):
             send_telegram_alert(alert)
@@ -200,6 +239,7 @@ critical_watcher = CriticalDeviceWatcher(on_alert=_handle_new_alert)
 health_guard = SystemHealthAndSecurityGuard(on_alert=_handle_new_alert)
 focus_manager = AdGuardFocusManager(get_adguard_client_fn=lan_watcher.get_adguard_client)
 internet_quality = InternetQualityManager(on_alert=_handle_new_alert, get_watchdog_probe=_get_lan_probe)
+syslog_receiver = siem_collector.SyslogUdpReceiver()
 
 
 def _run_briefing_internal() -> dict[str, Any]:
@@ -351,8 +391,10 @@ async def lifespan(_app: FastAPI):
     scheduler.start()
     auto_healer.start()
     telegram_bot.start()
+    syslog_receiver.start()
     threading.Thread(target=reprocess_events, daemon=True).start()
     yield
+    syslog_receiver.stop()
     telegram_bot.stop()
     auto_healer.stop()
     scheduler.stop()
@@ -374,7 +416,7 @@ UI_BUILD = "2026.12.16-v4.0"
 
 app = FastAPI(
     title="Pi-Sentinel",
-    version="9.0.0",
+    version="10.0.0",
     description="Sentinela de Rede Local, Radar Wi-Fi Passivo, DNS, NAS USB, Câmeras IP, Alexa e Analista IA — Desenvolvido por Roberto Felix Vieira .",
     contact={"name": "Roberto Felix Vieira"},
     lifespan=lifespan,
@@ -383,52 +425,206 @@ if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
-# ==================== AUTHENTICATION MIDDLEWARE ====================
-PUBLIC_EXACT = {"/login", "/api/auth/login", "/api/auth/logout", "/api/auth/me", "/api/health", "/api/about", "/sw.js", "/manifest.json"}
+# ==================== AUTHENTICATION, RBAC, CSRF & SECURITY HEADERS MIDDLEWARE ====================
+PUBLIC_EXACT = {
+    "/login",
+    "/api/auth/setup",
+    "/api/auth/login",
+    "/api/auth/logout",
+    "/api/auth/me",
+    "/api/health",
+    "/api/about",
+    "/sw.js",
+    "/manifest.json",
+}
+
+CSP_POLICY = (
+    "default-src 'self'; "
+    "img-src 'self' data: blob:; "
+    "style-src 'self' 'unsafe-inline'; "
+    "script-src 'self' 'unsafe-inline'; "
+    "connect-src 'self'; "
+    "font-src 'self' data:; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
+
+
+def _client_ip(request: Request) -> str:
+    return (request.client.host if request.client else "desconhecido") or "desconhecido"
+
+
+def _apply_security_headers(resp: Any, request: Request) -> Any:
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    resp.headers.setdefault("Content-Security-Policy", CSP_POLICY)
+    if is_https_request(request.url.scheme, request.headers, _client_ip(request)) and load_settings().get("hsts_enabled", False):
+        resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return resp
+
+
+def _render_login_response(request: Request) -> Any:
+    """Serve login.html directly with HTTP 200 instead of 302 (avoids blank-page abort in embedded webviews)."""
+    html_file = STATIC_DIR / "login.html"
+    if html_file.exists():
+        resp = FileResponse(
+            html_file,
+            headers={
+                "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+                "Pragma": "no-cache",
+                "Expires": "0",
+            },
+        )
+    else:
+        resp = HTMLResponse("<h1>Pi-Sentinel Login</h1>")
+    return _apply_security_headers(resp, request)
+
+
+def _should_auto_audit(method: str, path: str) -> bool:
+    if method.upper() not in ("POST", "PUT", "PATCH", "DELETE"):
+        return False
+    if not path.startswith("/api/"):
+        return False
+    # Auth, users and settings write their own granular audit records
+    if path.startswith(("/api/auth/", "/api/users", "/api/watchdog/", "/api/settings")):
+        return False
+    return True
 
 
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     path = request.url.path
+    method = request.method.upper()
+    ip = _client_ip(request)
+    request.state.user = ""
+    request.state.role = ""
+    request.state.session_jti = ""
+
     if path.startswith("/static/") or path in PUBLIC_EXACT:
         resp = await call_next(request)
         if path in ("/", "/login", "/desk", "/sw.js") or path.endswith((".js", ".css", ".html")):
             resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
             resp.headers["Pragma"] = "no-cache"
             resp.headers["Expires"] = "0"
-        return resp
+        return _apply_security_headers(resp, request)
 
     s = load_settings()
     if not s.get("auth_enabled", True):
-        return await call_next(request)
+        request.state.user = (s.get("auth_user") or "local-admin").strip()
+        request.state.role = "admin"
+        resp = await call_next(request)
+        return _apply_security_headers(resp, request)
 
-    # PC Watchdog heartbeat endpoint uses dedicated header token
-    if path.startswith("/api/watchdog/"):
+    # PC Watchdog heartbeat & endpoint telemetry use dedicated header token
+    if path.startswith("/api/watchdog/") or path == "/api/siem/endpoint-events":
         if is_valid_watchdog_token(request.headers.get("X-Watchdog-Token")):
-            return await call_next(request)
-        # Also allow authenticated session cookie
-        if verify_session_token(request.cookies.get(SESSION_COOKIE)):
-            return await call_next(request)
-        return JSONResponse({"detail": "Token de watchdog inválido"}, status_code=401)
+            request.state.user = "watchdog"
+            request.state.role = "analyst"
+            return _apply_security_headers(await call_next(request), request)
+        sess = verify_session(request.cookies.get(SESSION_COOKIE))
+        if sess:
+            request.state.user = sess["username"]
+            request.state.role = sess["role"]
+            request.state.session_jti = sess["jti"]
+            return _apply_security_headers(await call_next(request), request)
+        return _apply_security_headers(JSONResponse({"detail": "Token de watchdog inválido"}, status_code=401), request)
 
     # Read-only Desk display (/desk & /api/desk/summary) accepts session OR desk token
     if path in ("/desk", "/api/desk/summary"):
-        if verify_session_token(request.cookies.get(SESSION_COOKIE)):
-            return await call_next(request)
+        sess = verify_session(request.cookies.get(SESSION_COOKIE))
+        if sess:
+            request.state.user = sess["username"]
+            request.state.role = sess["role"]
+            request.state.session_jti = sess["jti"]
+            return _apply_security_headers(await call_next(request), request)
         if is_valid_desk_token(request.query_params.get("token")):
-            return await call_next(request)
+            request.state.user = "desk-display"
+            request.state.role = "viewer"
+            return _apply_security_headers(await call_next(request), request)
         if path == "/desk":
-            return RedirectResponse(url="/login?next=/desk", status_code=302)
-        return JSONResponse({"detail": "Token de exibição inválido"}, status_code=401)
+            return _render_login_response(request)
+        return _apply_security_headers(JSONResponse({"detail": "Token de exibição inválido"}, status_code=401), request)
 
-    # Standard session authentication
-    user = verify_session_token(request.cookies.get(SESSION_COOKIE))
-    if user:
-        return await call_next(request)
+    # First-Run Setup guard (no default password ever)
+    if is_setup_required():
+        if path.startswith("/api/"):
+            return _apply_security_headers(
+                JSONResponse({"detail": "Configuração inicial do administrador necessária.", "setup_required": True}, status_code=401),
+                request,
+            )
+        return _render_login_response(request)
 
-    if path.startswith("/api/"):
-        return JSONResponse({"detail": "Autenticação necessária"}, status_code=401)
-    return RedirectResponse(url="/login", status_code=302)
+    # Standard revocable session authentication
+    sess = verify_session(request.cookies.get(SESSION_COOKIE))
+    if not sess:
+        if path.startswith("/api/"):
+            return _apply_security_headers(JSONResponse({"detail": "Autenticação necessária"}, status_code=401), request)
+        return _render_login_response(request)
+
+    request.state.user = sess["username"]
+    request.state.role = sess["role"]
+    request.state.session_jti = sess["jti"]
+
+    # CSRF same-origin validation on cookie-authenticated mutating requests
+    if method in ("POST", "PUT", "PATCH", "DELETE"):
+        if not is_same_origin_request(request.headers, request.headers.get("host", "")):
+            db.add_audit_log(
+                "security.csrf_blocked",
+                actor=sess["username"],
+                role=sess["role"],
+                ip=ip,
+                target=f"{method} {path}",
+                status="denied",
+                details={
+                    "origin": request.headers.get("origin", ""),
+                    "sec_fetch_site": request.headers.get("sec-fetch-site", ""),
+                },
+            )
+            return _apply_security_headers(
+                JSONResponse({"detail": "Requisição bloqueada por proteção CSRF (origem inválida)."}, status_code=403),
+                request,
+            )
+
+    # RBAC authorization check
+    req_role = required_role_for_request(method, path)
+    if not has_role(sess["role"], req_role):
+        db.add_audit_log(
+            "rbac.denied",
+            actor=sess["username"],
+            role=sess["role"],
+            ip=ip,
+            target=f"{method} {path}",
+            status="denied",
+            details={"required_role": req_role},
+        )
+        return _apply_security_headers(
+            JSONResponse(
+                {"detail": f"Permissão insuficiente para esta ação (requer papel '{req_role}')."},
+                status_code=403,
+            ),
+            request,
+        )
+
+    resp = await call_next(request)
+
+    if _should_auto_audit(method, path):
+        try:
+            db.add_audit_log(
+                f"api.{method.lower()}",
+                actor=sess["username"],
+                role=sess["role"],
+                ip=ip,
+                target=path,
+                status="ok" if resp.status_code < 400 else "error",
+                details={"http_status": resp.status_code},
+            )
+        except Exception:
+            pass
+
+    return _apply_security_headers(resp, request)
 
 
 def _get_host_ip() -> str:
@@ -439,7 +635,7 @@ def _get_host_ip() -> str:
         s.close()
         return ip
     except Exception:
-        return "192.168.0.100"
+        return "192.168.0.102"
 
 
 def _get_system_metrics() -> dict[str, Any]:
@@ -474,6 +670,7 @@ def _get_system_metrics() -> dict[str, Any]:
     undervoltage_now = False
     undervoltage_past = False
     throttled_now = False
+    throttled_past = False
     try:
         out = subprocess.run(["vcgencmd", "get_throttled"], capture_output=True, text=True, timeout=2, check=False).stdout.strip()
         if "throttled=0x" in out:
@@ -482,6 +679,34 @@ def _get_system_metrics() -> dict[str, Any]:
             undervoltage_now = bool(flags & 0x1)
             throttled_now = bool(flags & 0x4)
             undervoltage_past = bool(flags & 0x10000)
+            throttled_past = bool(flags & 0x40000)
+    except Exception:
+        pass
+
+    cpu_clock_mhz: int | None = None
+    cpu_clock_max_mhz: int = 1200
+    try:
+        clk_out = subprocess.run(["vcgencmd", "measure_clock", "arm"], capture_output=True, text=True, timeout=2, check=False).stdout.strip()
+        if "=" in clk_out:
+            cpu_clock_mhz = round(int(clk_out.split("=", 1)[1].strip()) / 1_000_000)
+    except Exception:
+        pass
+    if cpu_clock_mhz is None:
+        try:
+            cpu_clock_mhz = round(int(Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq").read_text().strip()) / 1000)
+        except Exception:
+            pass
+    try:
+        cpu_clock_max_mhz = round(int(Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq").read_text().strip()) / 1000)
+    except Exception:
+        pass
+
+    core_volts: float | None = None
+    try:
+        v_out = subprocess.run(["vcgencmd", "measure_volts", "core"], capture_output=True, text=True, timeout=2, check=False).stdout.strip()
+        if "=" in v_out:
+            v_str = v_out.split("=", 1)[1].strip().rstrip("Vv")
+            core_volts = round(float(v_str), 4)
     except Exception:
         pass
 
@@ -500,6 +725,10 @@ def _get_system_metrics() -> dict[str, Any]:
         "undervoltage_now": undervoltage_now,
         "throttled_now": throttled_now,
         "undervoltage_past": undervoltage_past,
+        "throttled_past": throttled_past,
+        "cpu_clock_mhz": cpu_clock_mhz,
+        "cpu_clock_max_mhz": cpu_clock_max_mhz,
+        "core_volts": core_volts,
     }
 
 
@@ -507,15 +736,15 @@ def _get_system_metrics() -> dict[str, Any]:
 
 @app.get("/api/health")
 def api_health():
-    return {"ok": True, "ts": int(time.time()), "version": "9.0.0"}
+    return {"ok": True, "ts": int(time.time()), "version": "10.0.0"}
 
 
 @app.get("/api/about")
 def api_about():
     return {
         "name": "Pi-Sentinel",
-        "version": "9.0.0",
-        "description": "Sentinela de Rede Local, Radar Wi-Fi Passivo, DNS, NAS USB, Câmeras IP, Alexa e Analista IA",
+        "version": "10.0.0",
+        "description": "Home-Lab SOC Profissional: Correlação MITRE ATT&CK, SIEM, Radar Wi-Fi WIDS, DNS, Quarentena L2 e Analista IA",
         "developer": "Roberto Felix Vieira",
         "contact": "GitHub / Pi-Sentinel",
         "phone_raw": "",
@@ -577,24 +806,108 @@ def desk_mode():
     return HTMLResponse("<h1>Pi-Sentinel Desk</h1>")
 
 
-class LoginReq(BaseModel):
+class SetupAdminReq(BaseModel):
     username: str
     password: str
 
 
+class LoginReq(BaseModel):
+    username: str
+    password: str
+    totp_code: str = ""
+
+
+def _set_session_cookie(resp: JSONResponse, token: str, request: Request) -> None:
+    resp.set_cookie(
+        key=SESSION_COOKIE,
+        value=token,
+        max_age=SESSION_TTL_SEC,
+        httponly=True,
+        samesite="lax",
+        secure=is_https_request(request.url.scheme, request.headers, _client_ip(request)),
+    )
+
+
+@app.post("/api/auth/setup")
+def api_auth_setup(body: SetupAdminReq, request: Request):
+    """First-run administrator creation (replaces insecure default password)."""
+    if not is_setup_required():
+        raise HTTPException(status_code=409, detail="Administrador inicial já configurado.")
+    ok_u, uname_or_err = validate_username(body.username)
+    if not ok_u:
+        raise HTTPException(status_code=400, detail=uname_or_err)
+    ok_p, pw_err = validate_password_strength(body.password)
+    if not ok_p:
+        raise HTTPException(status_code=400, detail=pw_err)
+
+    client_ip = _client_ip(request)
+    pw_hash = hash_password(body.password)
+    user = db.create_user(uname_or_err, pw_hash, role="admin")
+    save_settings({"auth_user": uname_or_err, "auth_password_hash": pw_hash})
+    token, sess_rec = create_session(
+        uname_or_err,
+        "admin",
+        ip=client_ip,
+        user_agent=request.headers.get("user-agent", ""),
+    )
+    db.record_user_login(uname_or_err, client_ip)
+    db.add_audit_log(
+        "auth.setup_admin",
+        actor=uname_or_err,
+        role="admin",
+        ip=client_ip,
+        target=uname_or_err,
+        status="ok",
+        details={"session_jti": sess_rec["jti"]},
+    )
+    resp = JSONResponse({"ok": True, "username": user["username"], "role": user["role"]})
+    _set_session_cookie(resp, token, request)
+    return resp
+
+
 @app.post("/api/auth/login")
 def api_auth_login(body: LoginReq, request: Request):
-    client_ip = (request.client.host if request.client else "desconhecido") or "desconhecido"
+    client_ip = _client_ip(request)
+    if is_setup_required():
+        raise HTTPException(
+            status_code=409,
+            detail="Nenhum administrador cadastrado. Conclua a configuração inicial primeiro.",
+        )
     allowed, retry_sec = check_login_rate_limit(client_ip)
     if not allowed:
+        db.add_audit_log(
+            "auth.login_rate_limited",
+            actor=(body.username or "").strip().lower() or "desconhecido",
+            ip=client_ip,
+            target="/api/auth/login",
+            status="denied",
+            details={"retry_after_sec": retry_sec},
+        )
         raise HTTPException(
             status_code=429,
             detail=f"Muitas tentativas inválidas. Bloqueio temporário ativo ({retry_sec}s restantes).",
         )
-    s = ensure_auth_tokens()
-    expected_user = (s.get("auth_user") or "vision").strip()
-    if body.username.strip() != expected_user or not verify_password(body.password, s.get("auth_password_hash", "")):
+
+    ensure_auth_tokens()
+    uname = (body.username or "").strip().lower()
+    user_row = db.get_user(uname)
+    auth_ok = bool(
+        user_row
+        and not user_row.get("disabled")
+        and verify_password(body.password, str(user_row.get("password_hash") or ""))
+    )
+
+    if not auth_ok:
         just_locked, fails = record_login_failure(client_ip)
+        db.add_audit_log(
+            "auth.login_failed",
+            actor=uname or "desconhecido",
+            role=str((user_row or {}).get("role") or ""),
+            ip=client_ip,
+            target=uname or "desconhecido",
+            status="denied",
+            details={"attempts": fails, "locked": just_locked, "reason": "bad_credentials_or_disabled"},
+        )
         if just_locked:
             now = int(time.time())
             hhmm = datetime.now().strftime("%Hh%M")
@@ -640,21 +953,66 @@ def api_auth_login(body: LoginReq, request: Request):
                 detail="Muitas tentativas inválidas. IP bloqueado por 15 minutos.",
             )
         raise HTTPException(status_code=401, detail="Usuário ou senha inválidos.")
+
+    # Optional per-user 2FA TOTP verification
+    if user_row and user_row.get("totp_enabled"):
+        if not (body.totp_code or "").strip():
+            return JSONResponse(
+                {"detail": "Código 2FA (TOTP) obrigatório.", "totp_required": True},
+                status_code=401,
+            )
+        if not verify_totp(str(user_row.get("totp_secret") or ""), body.totp_code):
+            record_login_failure(client_ip)
+            db.add_audit_log(
+                "auth.totp_failed",
+                actor=uname,
+                role=str(user_row.get("role") or ""),
+                ip=client_ip,
+                target=uname,
+                status="denied",
+            )
+            return JSONResponse(
+                {"detail": "Código 2FA inválido ou expirado.", "totp_required": True},
+                status_code=401,
+            )
+
     clear_login_failures(client_ip)
-    token = create_session_token(expected_user)
-    resp = JSONResponse({"ok": True, "username": expected_user})
-    resp.set_cookie(
-        key=SESSION_COOKIE,
-        value=token,
-        max_age=SESSION_TTL_SEC,
-        httponly=True,
-        samesite="lax",
+    role = str(user_row.get("role") or "viewer")
+    token, sess_rec = create_session(
+        uname,
+        role,
+        ip=client_ip,
+        user_agent=request.headers.get("user-agent", ""),
     )
+    db.record_user_login(uname, client_ip)
+    db.add_audit_log(
+        "auth.login",
+        actor=uname,
+        role=role,
+        ip=client_ip,
+        target=uname,
+        status="ok",
+        details={"totp_used": bool(user_row.get("totp_enabled")), "session_jti": sess_rec["jti"]},
+    )
+    resp = JSONResponse({"ok": True, "username": uname, "role": role})
+    _set_session_cookie(resp, token, request)
     return resp
 
 
 @app.post("/api/auth/logout")
-def api_auth_logout():
+def api_auth_logout(request: Request):
+    if not is_same_origin_request(request.headers, request.headers.get("host", "")):
+        raise HTTPException(status_code=403, detail="Requisição bloqueada por proteção CSRF.")
+    revoked = revoke_session_token(request.cookies.get(SESSION_COOKIE))
+    if revoked:
+        db.add_audit_log(
+            "auth.logout",
+            actor=revoked.get("username") or "desconhecido",
+            role=revoked.get("role") or "",
+            ip=_client_ip(request),
+            target=revoked.get("jti") or "",
+            status="ok",
+        )
     resp = JSONResponse({"ok": True})
     resp.delete_cookie(SESSION_COOKIE)
     return resp
@@ -663,11 +1021,28 @@ def api_auth_logout():
 @app.get("/api/auth/me")
 def api_auth_me(request: Request):
     s = load_settings()
-    user = verify_session_token(request.cookies.get(SESSION_COOKIE))
+    setup_req = is_setup_required()
+    sess = verify_session(request.cookies.get(SESSION_COOKIE))
+    if sess:
+        u = db.get_user(sess["username"]) or {}
+        return {
+            "auth_enabled": bool(s.get("auth_enabled", True)),
+            "setup_required": setup_req,
+            "authenticated": True,
+            "username": sess["username"],
+            "role": sess["role"],
+            "totp_enabled": bool(u.get("totp_enabled")),
+            "session_jti": sess["jti"],
+        }
+    auth_enabled = bool(s.get("auth_enabled", True))
     return {
-        "auth_enabled": bool(s.get("auth_enabled", True)),
-        "authenticated": bool(user) or not bool(s.get("auth_enabled", True)),
-        "username": user or (s.get("auth_user") if not s.get("auth_enabled", True) else ""),
+        "auth_enabled": auth_enabled,
+        "setup_required": setup_req,
+        "authenticated": not auth_enabled,
+        "username": (s.get("auth_user") or "local-admin") if not auth_enabled else "",
+        "role": "admin" if not auth_enabled else "",
+        "totp_enabled": False,
+        "session_jti": "",
     }
 
 
@@ -677,14 +1052,422 @@ class ChangePasswordReq(BaseModel):
 
 
 @app.post("/api/auth/password")
-def api_auth_change_password(body: ChangePasswordReq):
-    s = ensure_auth_tokens()
-    if not verify_password(body.current_password, s.get("auth_password_hash", "")):
+def api_auth_change_password(body: ChangePasswordReq, request: Request):
+    ensure_auth_tokens()
+    actor = getattr(request.state, "user", "") or (load_settings().get("auth_user") or "").strip().lower()
+    role = getattr(request.state, "role", "") or "admin"
+    cur_jti = getattr(request.state, "session_jti", "") or None
+    user_row = db.get_user(actor)
+    if not user_row or not verify_password(body.current_password, str(user_row.get("password_hash") or "")):
         raise HTTPException(status_code=400, detail="Senha atual incorreta.")
-    if len(body.new_password) < 6:
-        raise HTTPException(status_code=400, detail="A nova senha deve ter pelo menos 6 caracteres.")
-    save_settings({"auth_password_hash": hash_password(body.new_password)})
-    return {"ok": True, "message": "Senha do painel atualizada."}
+    ok_p, pw_err = validate_password_strength(body.new_password)
+    if not ok_p:
+        raise HTTPException(status_code=400, detail=pw_err)
+    new_hash = hash_password(body.new_password)
+    db.update_user(actor, password_hash=new_hash)
+    if (load_settings().get("auth_user") or "").strip().lower() == actor:
+        save_settings({"auth_password_hash": new_hash})
+    revoked_count = db.revoke_user_sessions(actor, except_jti=cur_jti)
+    db.add_audit_log(
+        "auth.password_change",
+        actor=actor,
+        role=role,
+        ip=_client_ip(request),
+        target=actor,
+        status="ok",
+        details={"other_sessions_revoked": revoked_count},
+    )
+    return {"ok": True, "message": "Senha atualizada e outras sessões encerradas.", "other_sessions_revoked": revoked_count}
+
+
+# ==================== SESSIONS, 2FA TOTP, RBAC USERS & AUDIT TRAIL ====================
+
+@app.get("/api/auth/sessions")
+def api_auth_list_sessions(request: Request, mine: int = 0):
+    actor = getattr(request.state, "user", "")
+    role = getattr(request.state, "role", "viewer")
+    cur_jti = getattr(request.state, "session_jti", "")
+    filter_user = actor if (mine or not has_role(role, "admin")) else None
+    items = db.list_active_sessions(username=filter_user)
+    for item in items:
+        item["is_current"] = item.get("jti") == cur_jti
+    return {"sessions": items, "count": len(items)}
+
+
+@app.delete("/api/auth/sessions/{jti}")
+def api_auth_revoke_session(jti: str, request: Request):
+    actor = getattr(request.state, "user", "")
+    role = getattr(request.state, "role", "viewer")
+    sess = db.get_active_session(jti)
+    if not sess:
+        raise HTTPException(status_code=404, detail="Sessão não encontrada ou já revogada.")
+    if sess["username"] != actor and not has_role(role, "admin"):
+        raise HTTPException(status_code=403, detail="Sem permissão para revogar sessão de outro usuário.")
+    db.revoke_session(jti)
+    db.add_audit_log(
+        "auth.session_revoke",
+        actor=actor,
+        role=role,
+        ip=_client_ip(request),
+        target=f"{sess['username']}:{jti[:8]}",
+        status="ok",
+    )
+    return {"ok": True, "revoked_jti": jti}
+
+
+@app.post("/api/auth/totp/setup")
+def api_auth_totp_setup(request: Request):
+    actor = getattr(request.state, "user", "")
+    role = getattr(request.state, "role", "viewer")
+    user_row = db.get_user(actor)
+    if not user_row:
+        raise HTTPException(status_code=404, detail="Usuário não encontrado.")
+    secret = generate_totp_secret()
+    db.update_user(actor, totp_secret=secret, totp_enabled=False)
+    db.add_audit_log(
+        "auth.totp_setup_started",
+        actor=actor,
+        role=role,
+        ip=_client_ip(request),
+        target=actor,
+        status="ok",
+    )
+    return {
+        "ok": True,
+        "secret": secret,
+        "otpauth_uri": build_totp_uri(actor, secret),
+        "message": "Escaneie ou cadastre a chave no aplicativo autenticador e confirme com o código de 6 dígitos.",
+    }
+
+
+class TotpCodeReq(BaseModel):
+    code: str
+
+
+@app.post("/api/auth/totp/enable")
+def api_auth_totp_enable(body: TotpCodeReq, request: Request):
+    actor = getattr(request.state, "user", "")
+    role = getattr(request.state, "role", "viewer")
+    user_row = db.get_user(actor)
+    if not user_row or not user_row.get("totp_secret"):
+        raise HTTPException(status_code=400, detail="Inicie a configuração do 2FA primeiro.")
+    if not verify_totp(str(user_row["totp_secret"]), body.code):
+        raise HTTPException(status_code=400, detail="Código 2FA inválido.")
+    db.update_user(actor, totp_enabled=True)
+    db.add_audit_log(
+        "auth.totp_enabled",
+        actor=actor,
+        role=role,
+        ip=_client_ip(request),
+        target=actor,
+        status="ok",
+    )
+    return {"ok": True, "totp_enabled": True}
+
+
+class TotpDisableReq(BaseModel):
+    password: str
+    code: str
+
+
+@app.post("/api/auth/totp/disable")
+def api_auth_totp_disable(body: TotpDisableReq, request: Request):
+    actor = getattr(request.state, "user", "")
+    role = getattr(request.state, "role", "viewer")
+    user_row = db.get_user(actor)
+    if not user_row or not verify_password(body.password, str(user_row.get("password_hash") or "")):
+        raise HTTPException(status_code=400, detail="Senha atual incorreta.")
+    if user_row.get("totp_enabled") and not verify_totp(str(user_row.get("totp_secret") or ""), body.code):
+        raise HTTPException(status_code=400, detail="Código 2FA inválido.")
+    db.update_user(actor, totp_secret="", totp_enabled=False)
+    db.add_audit_log(
+        "auth.totp_disabled",
+        actor=actor,
+        role=role,
+        ip=_client_ip(request),
+        target=actor,
+        status="ok",
+    )
+    return {"ok": True, "totp_enabled": False}
+
+
+class CreateUserReq(BaseModel):
+    username: str
+    password: str
+    role: str = "analyst"
+
+
+class UpdateUserReq(BaseModel):
+    role: str | None = None
+    disabled: bool | None = None
+    password: str | None = None
+    reset_totp: bool = False
+
+
+@app.get("/api/users")
+def api_list_users():
+    return {"users": db.list_users(), "roles": list(VALID_ROLES)}
+
+
+@app.post("/api/users")
+def api_create_user(body: CreateUserReq, request: Request):
+    ok_u, uname_or_err = validate_username(body.username)
+    if not ok_u:
+        raise HTTPException(status_code=400, detail=uname_or_err)
+    ok_p, pw_err = validate_password_strength(body.password)
+    if not ok_p:
+        raise HTTPException(status_code=400, detail=pw_err)
+    role = (body.role or "analyst").strip().lower()
+    if role not in VALID_ROLES:
+        raise HTTPException(status_code=400, detail=f"Papel inválido. Use: {', '.join(VALID_ROLES)}.")
+    if db.get_user(uname_or_err):
+        raise HTTPException(status_code=409, detail="Usuário já existe.")
+    created = db.create_user(uname_or_err, hash_password(body.password), role=role)
+    db.add_audit_log(
+        "users.create",
+        actor=getattr(request.state, "user", "admin"),
+        role=getattr(request.state, "role", "admin"),
+        ip=_client_ip(request),
+        target=uname_or_err,
+        status="ok",
+        details={"role": role},
+    )
+    return {"ok": True, "user": created}
+
+
+@app.patch("/api/users/{username}")
+def api_update_user(username: str, body: UpdateUserReq, request: Request):
+    target = (username or "").strip().lower()
+    existing = db.get_user(target)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Usuário não encontrado.")
+
+    is_target_active_admin = existing["role"] == "admin" and not existing.get("disabled")
+    demoting = body.role is not None and body.role.strip().lower() != "admin"
+    disabling = body.disabled is True
+    if is_target_active_admin and (demoting or disabling) and db.count_admins(active_only=True) <= 1:
+        raise HTTPException(status_code=400, detail="Não é possível remover ou desativar o último administrador ativo.")
+
+    pw_hash = None
+    if body.password is not None:
+        ok_p, pw_err = validate_password_strength(body.password)
+        if not ok_p:
+            raise HTTPException(status_code=400, detail=pw_err)
+        pw_hash = hash_password(body.password)
+
+    new_role = None
+    if body.role is not None:
+        r = body.role.strip().lower()
+        if r not in VALID_ROLES:
+            raise HTTPException(status_code=400, detail=f"Papel inválido. Use: {', '.join(VALID_ROLES)}.")
+        new_role = r
+
+    updated = db.update_user(
+        target,
+        password_hash=pw_hash,
+        role=new_role,
+        disabled=body.disabled,
+        totp_secret="" if body.reset_totp else None,
+        totp_enabled=False if body.reset_totp else None,
+    )
+    if body.disabled or pw_hash is not None:
+        db.revoke_user_sessions(target)
+
+    db.add_audit_log(
+        "users.update",
+        actor=getattr(request.state, "user", "admin"),
+        role=getattr(request.state, "role", "admin"),
+        ip=_client_ip(request),
+        target=target,
+        status="ok",
+        details={
+            "role": new_role,
+            "disabled": body.disabled,
+            "password_reset": pw_hash is not None,
+            "reset_totp": body.reset_totp,
+        },
+    )
+    return {"ok": True, "user": updated}
+
+
+@app.delete("/api/users/{username}")
+def api_delete_user(username: str, request: Request):
+    target = (username or "").strip().lower()
+    actor = getattr(request.state, "user", "")
+    existing = db.get_user(target)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Usuário não encontrado.")
+    if target == actor:
+        raise HTTPException(status_code=400, detail="Você não pode excluir a própria conta logada.")
+    if existing["role"] == "admin" and not existing.get("disabled") and db.count_admins(active_only=True) <= 1:
+        raise HTTPException(status_code=400, detail="Não é possível excluir o último administrador ativo.")
+    db.delete_user(target)
+    db.add_audit_log(
+        "users.delete",
+        actor=actor or "admin",
+        role=getattr(request.state, "role", "admin"),
+        ip=_client_ip(request),
+        target=target,
+        status="ok",
+    )
+    return {"ok": True, "deleted": target}
+
+
+@app.get("/api/audit")
+def api_list_audit(
+    limit: int = 100,
+    actor: str | None = None,
+    action: str | None = None,
+    status: str | None = None,
+):
+    return {
+        "entries": db.list_audit_logs(limit=limit, actor=actor, action=action, status=status),
+        "chain": db.verify_audit_chain(),
+    }
+
+
+@app.get("/api/audit/verify")
+def api_verify_audit():
+    return db.verify_audit_chain()
+
+
+# ==================== SOC CASES, MITRE ATT&CK & SIEM COLLECTOR ====================
+
+class UpdateCaseReq(BaseModel):
+    status: str | None = None
+    assignee: str | None = None
+    notes: str | None = None
+
+
+class EndpointEventsReq(BaseModel):
+    host_name: str = ""
+    events: list[dict[str, Any]] = []
+
+
+class TestSyslogReq(BaseModel):
+    message: str = "<38>Dec 26 13:00:00 router sshd[1024]: Failed password for invalid user admin from 192.168.0.199 port 52341 ssh2"
+    source_ip: str = "192.168.0.1"
+
+
+@app.get("/api/soc/overview")
+def api_soc_overview():
+    return {
+        "metrics": soc_engine.compute_soc_metrics(),
+        "cases": db.list_soc_cases(limit=60),
+        "syslog": syslog_receiver.status(),
+        "audit_chain": db.verify_audit_chain(),
+    }
+
+
+@app.get("/api/soc/cases")
+def api_soc_list_cases(status: str | None = None, limit: int = 80):
+    return {
+        "cases": db.list_soc_cases(status=status, limit=limit),
+        "metrics": soc_engine.compute_soc_metrics(),
+    }
+
+
+@app.get("/api/soc/cases/{case_id}")
+def api_soc_get_case(case_id: int):
+    case = db.get_soc_case(case_id)
+    if not case:
+        raise HTTPException(status_code=404, detail="Caso SOC não encontrado.")
+    return case
+
+
+@app.patch("/api/soc/cases/{case_id}")
+def api_soc_update_case(case_id: int, body: UpdateCaseReq, request: Request):
+    try:
+        updated = db.update_soc_case_status(
+            case_id,
+            status=body.status,
+            assignee=body.assignee if body.assignee is not None else getattr(request.state, "user", ""),
+            notes=body.notes,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not updated:
+        raise HTTPException(status_code=404, detail="Caso SOC não encontrado.")
+    db.add_audit_log(
+        "soc.case_update",
+        actor=getattr(request.state, "user", "analyst"),
+        role=getattr(request.state, "role", "analyst"),
+        ip=_client_ip(request),
+        target=f"case:{case_id}",
+        status="ok",
+        details={"status": updated["status"], "assignee": updated["assignee"]},
+    )
+    return {"ok": True, "case": updated, "metrics": soc_engine.compute_soc_metrics()}
+
+
+@app.post("/api/soc/correlate")
+def api_soc_correlate(hours: int = 24):
+    return soc_engine.correlate_recent_timeline(hours=hours)
+
+
+@app.post("/api/soc/cases/{case_id}/analyze")
+def api_soc_analyze_case(case_id: int, request: Request):
+    case = db.get_soc_case(case_id)
+    if not case:
+        raise HTTPException(status_code=404, detail="Caso SOC não encontrado.")
+    res = analyze_soc_case_with_ai(case)
+    if res.get("ok"):
+        new_st = "triaging" if case.get("status") == "new" else None
+        stamp = fmt_ts(int(time.time()))
+        prev = (case.get("notes") or "").strip()
+        block = f"[Análise IA {stamp}]\n{(res.get('text') or '')[:1500]}"
+        merged = f"{block}\n\n{prev}"[:1950] if prev else block
+        updated = db.update_soc_case_status(
+            case_id,
+            status=new_st,
+            assignee=getattr(request.state, "user", "") or case.get("assignee") or "",
+            notes=merged,
+        )
+        db.add_audit_log(
+            "soc.case_ai_analyze",
+            actor=getattr(request.state, "user", "analyst"),
+            role=getattr(request.state, "role", "analyst"),
+            ip=_client_ip(request),
+            target=f"case:{case_id}",
+            status="ok",
+            details={"model": res.get("model") or res.get("provider") or ""},
+        )
+        res["case"] = updated
+    return res
+
+
+@app.get("/api/siem/events")
+def api_siem_list_events(limit: int = 100, source_type: str | None = None, severity: str | None = None):
+    return {
+        "events": db.list_siem_events(limit=limit, source_type=source_type, severity=severity),
+        "syslog": syslog_receiver.status(),
+    }
+
+
+@app.post("/api/siem/endpoint-events")
+def api_siem_endpoint_events(body: EndpointEventsReq, request: Request):
+    return siem_collector.ingest_endpoint_events(
+        host_name=body.host_name,
+        source_ip=_client_ip(request),
+        events=body.events,
+    )
+
+
+@app.post("/api/siem/syslog/test")
+def api_siem_syslog_test(body: TestSyslogReq):
+    return siem_collector.ingest_syslog_message(body.message, source_ip=body.source_ip)
+
+
+@app.get("/api/siem/export")
+def api_siem_export(format: str = "jsonl", limit: int = 500):
+    events = db.list_siem_events(limit=limit)
+    content, media_type = siem_collector.format_siem_export(events, fmt=format)
+    ext = "cef" if (format or "").strip().lower() == "cef" else "jsonl"
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="pi-sentinel-siem.{ext}"'},
+    )
 
 
 # ==================== OVERVIEW & DESK SUMMARY ====================
@@ -1221,6 +2004,25 @@ def api_system_health_sample(hours: int = 24):
     return _build_pi_health_history_payload(hours=hours)
 
 
+@app.post("/api/system/outages/clear")
+def api_system_clear_outages(request: Request):
+    res = db.clear_outage_errors()
+    try:
+        health_guard.sample_pi_health_now()
+    except Exception:
+        pass
+    db.add_audit_log(
+        "system.clear_outages",
+        actor=getattr(request.state, "user", "admin"),
+        role=getattr(request.state, "role", "admin"),
+        ip=_client_ip(request),
+        target="outage_history",
+        status="ok",
+        details=res,
+    )
+    return {"ok": True, "cleared": res}
+
+
 @app.get("/api/system/security")
 def api_system_security(refresh: int = 0):
     ag_ver = ""
@@ -1235,6 +2037,9 @@ def api_system_security(refresh: int = 0):
         "arp_guard": arp_guard.status(),
         "telegram_bot": telegram_bot.status(),
         "updates": health_guard.check_system_updates(force=bool(refresh), adguard_version=ag_ver),
+        "audit_chain": db.verify_audit_chain(),
+        "users_active": db.count_users(active_only=True),
+        "sessions_active": len(db.list_active_sessions()),
     }
 
 
@@ -1386,6 +2191,10 @@ def _ai_action_ctx() -> dict[str, Any]:
         "focus_manager": focus_manager,
         "service_monitor": service_monitor,
         "auto_healer": auto_healer,
+        "arp_guard": arp_guard,
+        "honeypot": honeypot,
+        "syslog_receiver": syslog_receiver,
+        "health_guard": health_guard,
     }
 
 
@@ -2098,11 +2907,20 @@ def api_get_settings():
 
 
 @app.post("/api/settings")
-def api_save_settings(updates: dict[str, Any]):
+def api_save_settings(updates: dict[str, Any], request: Request):
     prev_hp = load_settings().get("honeypot_enabled", True)
     saved = save_settings(updates)
     if saved.get("honeypot_enabled", True) != prev_hp:
         honeypot.restart_from_settings()
+    db.add_audit_log(
+        "settings.update",
+        actor=getattr(request.state, "user", "admin"),
+        role=getattr(request.state, "role", "admin"),
+        ip=_client_ip(request),
+        target="settings.json",
+        status="ok",
+        details={"changed_keys": sorted(str(k) for k in updates.keys())},
+    )
     return {"ok": True, "settings": redacted_settings(saved)}
 
 

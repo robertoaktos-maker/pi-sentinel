@@ -68,6 +68,8 @@ def _post_json(
     headers: dict[str, str] | None = None,
     timeout: int = 35,
 ) -> dict[str, Any]:
+    if not (url or "").strip().lower().startswith(("http://", "https://")):
+        raise ValueError("URL inválida: apenas esquemas http:// e https:// são permitidos.")
     body = json.dumps(payload).encode("utf-8")
     req_headers = {"Content-Type": "application/json"}
     if headers:
@@ -193,7 +195,7 @@ def ask_ai(prompt: str, context: str = "") -> dict[str, Any]:
             return {"ok": True, "provider": provider, "model": mdl, "text": text.strip()}
 
         if provider == "ollama":
-            base = (s.get("ollama_url") or "http://192.168.0.100:11434").rstrip("/")
+            base = (s.get("ollama_url") or "http://192.168.0.102:11434").rstrip("/")
             mdl = model or "llama3.2"
             data = _post_json(
                 f"{base}/api/chat",
@@ -283,6 +285,10 @@ def build_network_snapshot(
             for e in events
         ],
         "ultimas_acoes_autorizadas": actions,
+        "casos_soc_abertos": db.list_soc_cases(status="open", limit=10),
+        "eventos_siem_recentes": db.list_siem_events(limit=15),
+        "honeypot_hits_24h": db.count_honeypot_hits(since_ts=int(time.time()) - 86400),
+        "cadeia_audit_sha256": db.verify_audit_chain(),
     }
     return json.dumps(payload, indent=2, ensure_ascii=False)
 
@@ -580,3 +586,41 @@ def analyze_image_with_ai(jpeg_bytes: bytes, camera_name: str, custom_prompt: st
         return {"ok": True, "provider": "gemini", "model": used_mdl, "text": text.strip()}
     except Exception as exc:
         return {"ok": False, "provider": "gemini", "text": f"Falha na análise visual: {exc}"}
+
+
+def analyze_soc_case_with_ai(case: dict[str, Any]) -> dict[str, Any]:
+    """Generate a structured Tier-2 SOC forensic triage & containment dossier for a correlated SOC Case."""
+    prompt = (
+        "Você é um Analista SOC Nível 2 analisando um Caso Correlacionado do Pi-Sentinel v10.0. "
+        "Baseie-se ESTRITAMENTE nas evidências coletadas. Responda em português objetivo com:\n"
+        "- **Achado & Classificação MITRE ATT&CK** (explique as técnicas observadas e o risco real)\n"
+        "- **Evidência Correlacionada** (sensores, entidade, sequência de eventos)\n"
+        "- **Ação de Contenção Recomendada** (diga claramente se recomenda quarentena L2, bloqueio DNS, investigação ou Falso Positivo)\n"
+        "- **Próxima Ação / Erradicação** (passos práticos para encerrar o caso com segurança)"
+    )
+    return ask_ai(prompt, context=json.dumps(case, indent=2, ensure_ascii=False))
+
+
+def analyze_soc_posture_with_ai(sweep: dict[str, Any]) -> dict[str, Any]:
+    """Generate an executive SOC security posture & priority action plan after a full security sweep."""
+    prompt = (
+        "Você é o Analista SOC do Pi-Sentinel. A partir da varredura completa de segurança abaixo "
+        "(Casos SOC/MITRE, ARP Guard, Honeypot, Audit Log SHA-256, SIEM Syslog/EDR e Vulnerabilidades), "
+        "entregue um parecer executivo curto e acionável em português:\n"
+        "- **Achado** (nível de risco atual da rede e eventuais ameaças ativas)\n"
+        "- **Evidência** (números e achados reais de cada sensor)\n"
+        "- **Próxima ação** (até 3 ações concretas priorizadas que o operador pode executar agora no painel)\n"
+        "- **Resultado da última verificação** (status da integridade da cadeia SHA-256, ARP e Honeypot)"
+    )
+    return ask_ai(prompt, context=json.dumps(sweep, indent=2, ensure_ascii=False))
+
+
+def analyze_siem_events_with_ai(events: list[dict[str, Any]]) -> dict[str, Any]:
+    """Analyze recent SIEM (Syslog + Windows Endpoint EDR) events for intrusion/persistence patterns."""
+    prompt = (
+        "Analise os eventos SIEM (Syslog de rede/roteador/Linux e Event Log de endpoints Windows) abaixo. "
+        "Identifique padrões de força bruta, reconhecimento/port scan, escalação de privilégio ou persistência "
+        "(novos usuários, grupos admin, serviços, tarefas agendadas). "
+        "Responda no formato padrão (Achado, Evidência, Próxima ação, Resultado da última verificação)."
+    )
+    return ask_ai(prompt, context=json.dumps({"eventos_siem": events[:40]}, indent=2, ensure_ascii=False))

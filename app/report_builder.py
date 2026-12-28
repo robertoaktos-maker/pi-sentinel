@@ -266,7 +266,7 @@ def build_printable_report_html(
       <div>
         <img class="rep-logo" src="/static/logo.png" alt="Pi-Sentinel" />
         <h1>Relatório Técnico de Monitoramento e Segurança de Rede</h1>
-        <div class="sub">Sentinela de Rede Local • Raspberry Pi 3 ({_e(sys_m.get('ip', '192.168.0.100'))})</div>
+        <div class="sub">Sentinela de Rede Local • Raspberry Pi 3 ({_e(sys_m.get('ip', '192.168.0.102'))})</div>
       </div>
       <div class="meta-right">
         <div><strong>Emitido em:</strong> {_e(now_str)}</div>

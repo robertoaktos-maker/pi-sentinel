@@ -17,7 +17,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "ai_provider": "none",  # none | gemini | groq | openai | ollama
     "ai_api_key": "",
     "ai_model": "gemini-3.5-flash-lite",
-    "ollama_url": "http://192.168.0.100:11434",
+    "ollama_url": "http://192.168.0.102:11434",
     "telegram_bot_token": "",
     "telegram_chat_id": "",
     "adguard_url": "http://127.0.0.1:3000",
@@ -68,6 +68,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "alexa_speak_alerts": True,
     "alexa_quiet_start": "23:00",
     "alexa_quiet_end": "07:30",
+    "syslog_enabled": True,
+    "syslog_port": 1514,
+    "soc_correlation_window_sec": 1800,
 }
 
 

@@ -129,6 +129,7 @@ class TelegramInteractiveBot:
                 {
                     "commands": [
                         {"command": "status", "description": "Resumo atual do Pi, internet e serviços"},
+                        {"command": "soc", "description": "Resumo do Centro SOC (Casos, MITRE, SIEM e Audit SHA-256)"},
                         {"command": "rede", "description": "Listar dispositivos na LAN"},
                         {"command": "varrer", "description": "Varredura ativa real da rede LAN agora"},
                         {"command": "reparar", "description": "Rodar Auto-Cura e corrigir problemas agora"},
@@ -226,8 +227,9 @@ class TelegramInteractiveBot:
             self._reply(
                 token,
                 chat_id,
-                "Pi-Sentinel v4.0 — Comandos disponíveis:\n"
+                "Pi-Sentinel v10.0 SOC — Comandos disponíveis:\n"
                 "/status — Resumo do Pi, internet, DNS, 5V e segurança\n"
+                "/soc — Resumo do Centro SOC (Casos, MITRE, SIEM e Audit SHA-256)\n"
                 "/rede — Listar dispositivos na LAN (com tipo/marca)\n"
                 "/varrer — Varredura ativa real da rede LAN agora\n"
                 "/reparar — Rodar Auto-Cura (corrigir erros/serviços)\n"
@@ -243,6 +245,30 @@ class TelegramInteractiveBot:
                 "/backup — Criar backup imediato\n\n"
                 "Desenvolvido por Roberto Felix Vieira — Pi-Sentinel",
             )
+            return
+
+        if cmd in ("/soc", "/casos", "/siem"):
+            from . import soc_engine
+            try:
+                m = soc_engine.compute_soc_metrics()
+                chain = db.verify_audit_chain()
+                open_cases = db.list_soc_cases(status="open", limit=5)
+                top_m = ", ".join(f"{t['id']}({t['count']})" for t in (m.get("top_mitre") or [])[:4]) or "nenhuma"
+                lines = [
+                    "🛡️ Pi-Sentinel v10.0 — Centro SOC",
+                    f"Casos abertos: {m.get('open_cases', 0)} (críticos: {m.get('critical_open', 0)} | altos: {m.get('high_open', 0)})",
+                    f"MTTD: {m.get('mttd_sec', 0)}s | MTTR: {m.get('mttr_sec', 0)}s | Taxa VP: {m.get('true_positive_rate_pct', 100)}%",
+                    f"Top MITRE: {top_m}",
+                    f"SIEM (24h): {m.get('siem_events_24h', 0)} evento(s)",
+                    f"Audit SHA-256: {'ÍNTEGRA' if chain.get('ok') else 'ALERTA VIOLADA'} ({chain.get('total', 0)} registros)",
+                ]
+                if open_cases:
+                    lines.append("\nCasos abertos recentes:")
+                    for c in open_cases:
+                        lines.append(f"• #{c['id']} [{c['risk_score']}/100] {c['entity_id']} — {c['title'][:65]}")
+                self._reply(token, chat_id, "\n".join(lines))
+            except Exception as exc:
+                self._reply(token, chat_id, f"Falha ao consultar Centro SOC: {exc}")
             return
 
         if cmd in ("/reparar", "/autocura"):

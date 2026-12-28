@@ -105,7 +105,7 @@ def _get_local_pi_ip() -> str:
         finally:
             s.close()
     except Exception:
-        return "192.168.0.100"
+        return "192.168.0.102"
 
 
 def _get_gateway_ip() -> str:
@@ -187,7 +187,8 @@ def _lookup_mac_from_arp(ip: str) -> str:
 
 def _render_authorized_html(client_ip: str, pi_ip: str) -> bytes:
     safe_ip = html.escape(client_ip or "Desconhecido")
-    safe_pi = html.escape(pi_ip or "192.168.0.100")
+    safe_pi = html.escape(pi_ip or _get_local_pi_ip())
+    panel_scheme = "https" if (BASE_DIR / "data" / "tls" / "server.crt").exists() else "http"
     page = f"""<!doctype html>
 <html lang="pt-BR">
 <head>
@@ -226,7 +227,7 @@ def _render_authorized_html(client_ip: str, pi_ip: str) -> bytes:
     <div class="badge">🛡️ Pi-Sentinel • Rede Protegida</div>
     <h1>✅ Dispositivo Autorizado</h1>
     <p>O IP <strong>{safe_ip}</strong> não está em quarentena e tem acesso normal liberado na rede.</p>
-    <a class="btn" href="http://{safe_pi}:8000/">Abrir Painel Pi-Sentinel (:8000)</a>
+    <a class="btn" href="{panel_scheme}://{safe_pi}:8000/">Abrir Painel Pi-Sentinel (:8000)</a>
   </main>
 </body>
 </html>"""
@@ -1186,7 +1187,7 @@ def deep_xray_device(ip: str, mac: str, adguard_client: Any = None) -> dict[str,
         clues.append("Domínios DNS indicam: " + ", ".join(brand_clues) + ".")
     elif not dns_using_adguard:
         clues.append(
-            "Ainda não há consultas deste IP no AdGuard (aponte o DNS do DHCP do roteador para 192.168.0.100 para ver os domínios)."
+            f"Ainda não há consultas deste IP no AdGuard (aponte o DNS do DHCP do roteador para {_get_local_pi_ip()} para ver os domínios)."
         )
     if open_sigs:
         clues.append("Portas assinatura abertas: " + ", ".join(f"{x['port']} ({x['service']})" for x in open_sigs) + ".")

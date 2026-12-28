@@ -3,7 +3,7 @@
 Separates:
 1) Local Gateway reachability (router 192.168.0.1)
 2) External Internet / ISP WAN reachability by raw IP (1.1.1.1:443 & 8.8.8.8:53 — independent of local DNS!)
-3) Local Pi DNS resolution (192.168.0.100:53)
+3) Local Pi DNS resolution (<Pi_IP>:53)
 """
 
 from __future__ import annotations

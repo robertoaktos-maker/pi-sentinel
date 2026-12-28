@@ -23,7 +23,7 @@
       <div class="sidebar-brand">
         <div class="brand-id">
           <img class="brand-logo" src="/static/logo.png?v=5.1" alt="Pi-Sentinel" />
-          <span class="brand-host" id="sb-host">192.168.0.100</span>
+          <span class="brand-host" id="sb-host">192.168.0.102</span>
         </div>
         <button class="sidebar-close" type="button" onclick="toggleSidebar(false)" aria-label="Fechar menu">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -69,6 +69,12 @@
         </button>
 
         <div class="nav-group">Análise e Sistema</div>
+        <button class="nav-item" type="button" data-view="soc" onclick="navigate('soc')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+          <span>Centro SOC</span>
+          <span class="nav-count" id="nav-cnt-soc">0</span>
+        </button>
+
         <button class="nav-item" type="button" id="nav-btn-ai-actions" onclick="toggleSidebar(false); if(window.SentinelAvatar && window.SentinelAvatar.openActionsHub){window.SentinelAvatar.openActionsHub();}" style="background:linear-gradient(135deg,rgba(14,165,233,0.14),rgba(16,185,129,0.14));border:1px solid rgba(14,165,233,0.35);color:#0369a1;font-weight:700;">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
           <span>⚡ Ações IA</span>
@@ -111,6 +117,14 @@
         <div class="sidebar-footer-row">
           <span>Memória RAM</span>
           <span class="mono" id="sb-ram">--</span>
+        </div>
+        <div class="sidebar-footer-row">
+          <span>Clock / Tensão</span>
+          <span class="mono" id="sb-clock">--</span>
+        </div>
+        <div class="sidebar-footer-row">
+          <span>Operador</span>
+          <span class="mono" id="sb-user">--</span>
         </div>
         <button class="btn btn-sm" type="button" onclick="logoutSession()" style="margin-top:6px;width:100%;">Sair</button>
         <div class="sidebar-credit">
@@ -306,6 +320,7 @@
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <span class="cell-secondary mono" id="pi-health-summary-txt" style="font-size:12px;">Coletando amostras...</span>
                 <button class="btn btn-sm" type="button" id="btn-pi-sample-now" onclick="samplePiHealthNow()">⚡ Medir Agora</button>
+                <button class="btn btn-sm" type="button" id="btn-pi-clear-outages" onclick="clearOutageErrorsNow()">🧹 Apagar Erros</button>
               </div>
             </div>
             <div class="chart-container">
@@ -431,7 +446,7 @@
                 <button class="btn btn-sm btn-primary" type="button" onclick="saveQuarantineConfig(false)">Salvar aviso</button>
               </div>
               <div class="cell-secondary" style="font-size:12px;margin-top:6px;">
-                Bloqueia o acesso ao Raspberry Pi (UFW) e redireciona o DNS (AdGuard) para esta tela de aviso + Portal Cativo. Para redirecionar o navegador de toda a casa, defina <strong class="mono">192.168.0.100</strong> como DNS primário no DHCP do roteador.
+                Bloqueia o acesso ao Raspberry Pi (UFW) e redireciona o DNS (AdGuard) para esta tela de aviso + Portal Cativo. Para redirecionar o navegador de toda a casa, defina <strong class="mono">192.168.0.102</strong> como DNS primário no DHCP do roteador.
               </div>
             </div>
           </section>
@@ -722,7 +737,7 @@
             <div>
               <h1 class="page-title" id="title-usb">Armazenamento</h1>
               <div class="page-meta">
-                <span class="mono" id="usb-smb-meta">\\192.168.0.100\usb</span>
+                <span class="mono" id="usb-smb-meta">\\192.168.0.102\usb</span>
               </div>
             </div>
             <div class="page-actions">
@@ -936,7 +951,7 @@
                   </div>
                   <div class="field full" id="cfg-ollama-wrap" style="display:none;">
                     <label for="cfg-ollama_url">Endereço do Ollama</label>
-                    <input class="input" id="cfg-ollama_url" type="url" placeholder="http://192.168.0.100:11434" />
+                    <input class="input" id="cfg-ollama_url" type="url" placeholder="http://192.168.0.102:11434" />
                   </div>
                 </div>
                 <div id="cfg-ai-test-out" style="display:none;margin-top:12px;"></div>
@@ -1150,10 +1165,141 @@
                   <div class="field">
                     <label for="pw-new">Nova senha</label>
                     <div class="inline-form">
-                      <input class="input" id="pw-new" type="password" placeholder="Mínimo 6 caracteres" />
+                      <input class="input" id="pw-new" type="password" placeholder="Mínimo 10 caracteres (letras + números/símbolos)" />
                       <button class="btn btn-sm" type="button" onclick="changePanelPassword()">Alterar</button>
                     </div>
                   </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- Group 6B: SOC Governance (2FA TOTP, Active Sessions, RBAC Users & Audit Log) -->
+            <section class="panel" id="panel-soc-gov">
+              <div class="panel-head">
+                <h2 class="section-title">Governança SOC — 2FA (TOTP) e Sessões Ativas</h2>
+                <span class="badge badge-neutral" id="soc-totp-badge">2FA: --</span>
+              </div>
+              <div class="panel-body">
+                <div class="field-grid">
+                  <div class="field full">
+                    <div class="inline-form" style="flex-wrap:wrap;gap:8px;">
+                      <button class="btn btn-sm" type="button" id="btn-totp-setup" onclick="startTotpSetup()">Configurar 2FA (TOTP)</button>
+                      <button class="btn btn-sm" type="button" id="btn-totp-disable-toggle" onclick="toggleTotpDisableBox()" style="display:none;">Desativar 2FA</button>
+                      <button class="btn btn-sm" type="button" onclick="loadSocGovernance()">Atualizar sessões</button>
+                    </div>
+                    <div id="soc-totp-setup-box" style="display:none;margin-top:10px;padding:10px;border:1px solid var(--border);border-radius:var(--radius-sm);">
+                      <div class="cell-secondary" style="margin-bottom:6px;">Adicione esta chave no Google Authenticator / Bitwarden / Authy e confirme com o código de 6 dígitos:</div>
+                      <div class="mono" id="soc-totp-secret" style="font-size:14px;font-weight:600;margin-bottom:6px;word-break:break-all;"></div>
+                      <div class="mono cell-secondary" id="soc-totp-uri" style="font-size:11px;margin-bottom:8px;word-break:break-all;"></div>
+                      <div class="inline-form">
+                        <input class="input mono" id="soc-totp-code" type="text" inputmode="numeric" maxlength="8" placeholder="Código 6 dígitos" />
+                        <button class="btn btn-primary btn-sm" type="button" onclick="enableTotpNow()">Confirmar e Ativar 2FA</button>
+                      </div>
+                    </div>
+                    <div id="soc-totp-disable-box" style="display:none;margin-top:10px;padding:10px;border:1px solid var(--border);border-radius:var(--radius-sm);">
+                      <div class="inline-form" style="flex-wrap:wrap;gap:8px;">
+                        <input class="input" id="soc-totp-dis-pw" type="password" placeholder="Senha atual" />
+                        <input class="input mono" id="soc-totp-dis-code" type="text" inputmode="numeric" maxlength="8" placeholder="Código 2FA atual" />
+                        <button class="btn btn-sm" type="button" onclick="disableTotpNow()">Confirmar desativação</button>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="field full">
+                    <label>Sessões ativas (revogáveis no servidor)</label>
+                    <div class="table-wrap">
+                      <table class="table">
+                        <thead>
+                          <tr>
+                            <th>Usuário</th>
+                            <th>Papel</th>
+                            <th>IP</th>
+                            <th>Último acesso</th>
+                            <th>Ação</th>
+                          </tr>
+                        </thead>
+                        <tbody id="soc-sessions-tbody">
+                          <tr><td colspan="5" class="cell-secondary">Carregando sessões...</td></tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="panel" id="panel-soc-users" style="display:none;">
+              <div class="panel-head">
+                <h2 class="section-title">Controle de Acesso (Usuários & RBAC)</h2>
+                <span class="badge badge-neutral" id="soc-users-count">0 usuários</span>
+              </div>
+              <div class="panel-body">
+                <div class="field-grid" style="margin-bottom:12px;">
+                  <div class="field">
+                    <label for="soc-new-u">Novo usuário</label>
+                    <input class="input" id="soc-new-u" type="text" placeholder="ex.: analista1" />
+                  </div>
+                  <div class="field">
+                    <label for="soc-new-r">Papel (RBAC)</label>
+                    <select class="select" id="soc-new-r">
+                      <option value="analyst">analyst (Operador SOC)</option>
+                      <option value="viewer">viewer (Somente leitura)</option>
+                      <option value="admin">admin (Administrador)</option>
+                    </select>
+                  </div>
+                  <div class="field full">
+                    <label for="soc-new-p">Senha forte (mín. 10 caracteres)</label>
+                    <div class="inline-form">
+                      <input class="input" id="soc-new-p" type="password" placeholder="Letras + números ou símbolos" />
+                      <button class="btn btn-primary btn-sm" type="button" onclick="createSocUser()">Criar usuário</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="table-wrap">
+                  <table class="table">
+                    <thead>
+                      <tr>
+                        <th>Usuário</th>
+                        <th>Papel</th>
+                        <th>2FA</th>
+                        <th>Status</th>
+                        <th>Último login</th>
+                        <th>Ações</th>
+                      </tr>
+                    </thead>
+                    <tbody id="soc-users-tbody">
+                      <tr><td colspan="6" class="cell-secondary">Carregando usuários...</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+
+            <section class="panel" id="panel-soc-audit" style="display:none;">
+              <div class="panel-head">
+                <h2 class="section-title">Trilha de Auditoria Imutável (Audit Log SHA-256)</h2>
+                <div style="display:flex;gap:8px;align-items:center;">
+                  <span class="badge badge-neutral" id="soc-audit-badge">Verificando...</span>
+                  <button class="btn btn-sm" type="button" onclick="verifyAuditChainNow()">Verificar integridade</button>
+                </div>
+              </div>
+              <div class="panel-body">
+                <div class="table-wrap">
+                  <table class="table">
+                    <thead>
+                      <tr>
+                        <th>Horário</th>
+                        <th>Ator</th>
+                        <th>Ação</th>
+                        <th>Alvo</th>
+                        <th>IP</th>
+                        <th>Status</th>
+                        <th>Hash</th>
+                      </tr>
+                    </thead>
+                    <tbody id="soc-audit-tbody">
+                      <tr><td colspan="7" class="cell-secondary">Carregando trilha de auditoria...</td></tr>
+                    </tbody>
+                  </table>
                 </div>
               </div>
             </section>
@@ -1204,7 +1350,7 @@
             <section class="panel" style="grid-column: 1 / -1;">
               <div class="panel-head">
                 <h2 class="section-title">Sobre o Pi-Sentinel</h2>
-                <span class="badge badge-neutral mono">v4.0</span>
+                <span class="badge badge-neutral mono">v10.0 SOC</span>
               </div>
               <div class="panel-body">
                 <div class="about-card">
@@ -1219,6 +1365,113 @@
               </div>
             </section>
           </div>
+        </section>
+
+        <!-- ==================== VIEW: CENTRO SOC (CASOS, MITRE ATT&CK & SIEM) ==================== -->
+        <section class="view" id="view-soc">
+          <div class="page-head">
+            <div>
+              <h1 class="page-title">Centro de Operações SOC</h1>
+              <p class="page-subtitle">Correlação multi-sensor, matriz MITRE ATT&CK, KPIs (MTTD/MTTR) e SIEM (Syslog + Endpoints)</p>
+            </div>
+            <div class="page-actions">
+              <button class="btn btn-sm" type="button" onclick="runSocAiSweep()">🛡️ Varredura SOC (IA)</button>
+              <button class="btn btn-sm" type="button" onclick="correlateSocNow()">Correlacionar agora</button>
+              <button class="btn btn-primary btn-sm" type="button" onclick="loadSocCenter()">Atualizar SOC</button>
+            </div>
+          </div>
+
+          <div class="kpi-grid" style="margin-bottom:14px;">
+            <div class="kpi-card">
+              <div class="kpi-label">Casos Abertos</div>
+              <div class="kpi-val" id="soc-kpi-open">0</div>
+              <div class="kpi-sub" id="soc-kpi-crit">0 críticos • 0 altos</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">MTTD (Triagem)</div>
+              <div class="kpi-val mono" id="soc-kpi-mttd">--</div>
+              <div class="kpi-sub">Tempo médio até triagem</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">MTTR (Resposta)</div>
+              <div class="kpi-val mono" id="soc-kpi-mttr">--</div>
+              <div class="kpi-sub" id="soc-kpi-tp">Taxa VP: --</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">SIEM (24h)</div>
+              <div class="kpi-val mono" id="soc-kpi-siem">0</div>
+              <div class="kpi-sub" id="soc-kpi-syslog">Syslog UDP: --</div>
+            </div>
+          </div>
+
+          <section class="panel" style="margin-bottom:14px;">
+            <div class="panel-head">
+              <h2 class="section-title">Casos Correlacionados & MITRE ATT&CK</h2>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <select class="select" id="soc-case-filter" onchange="loadSocCenter()" style="width:auto;">
+                  <option value="">Todos os casos</option>
+                  <option value="open">Abertos (Novo / Triagem / Contido)</option>
+                  <option value="new">Novos</option>
+                  <option value="triaging">Em triagem</option>
+                  <option value="contained">Contidos</option>
+                  <option value="resolved">Resolvidos (VP)</option>
+                  <option value="false_positive">Falso Positivo</option>
+                </select>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div id="soc-top-mitre" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;"></div>
+              <div class="table-wrap">
+                <table class="table">
+                  <thead>
+                    <tr>
+                      <th>Caso</th>
+                      <th>Entidade</th>
+                      <th>Risco</th>
+                      <th>MITRE ATT&CK</th>
+                      <th>Sensores</th>
+                      <th>Status</th>
+                      <th>Ações</th>
+                    </tr>
+                  </thead>
+                  <tbody id="soc-cases-tbody">
+                    <tr><td colspan="7" class="cell-secondary">Carregando casos SOC...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2 class="section-title">SIEM Leve — Syslog (UDP) & Micro-Agente Endpoint</h2>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <span class="badge badge-neutral" id="soc-syslog-badge">Syslog: --</span>
+                <button class="btn btn-sm" type="button" onclick="sendTestSyslog()">Testar Syslog</button>
+                <a class="btn btn-sm" href="/api/siem/export?format=cef" target="_blank" rel="noopener">Exportar CEF</a>
+                <a class="btn btn-sm" href="/api/siem/export?format=jsonl" target="_blank" rel="noopener">Exportar JSONL</a>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div class="table-wrap">
+                <table class="table">
+                  <thead>
+                    <tr>
+                      <th>Horário</th>
+                      <th>Fonte</th>
+                      <th>Host / IP</th>
+                      <th>Severidade</th>
+                      <th>MITRE</th>
+                      <th>Mensagem</th>
+                    </tr>
+                  </thead>
+                  <tbody id="soc-siem-tbody">
+                    <tr><td colspan="6" class="cell-secondary">Aguardando eventos Syslog ou Endpoint...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
         </section>
       </main>
     </div>
@@ -1253,7 +1506,7 @@
 
   <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=10.5"></script>
-  <script src="/static/avatar-agent.js?v=3.9"></script>
+  <script src="/static/app.js?v=10.10"></script>
+  <script src="/static/avatar-agent.js?v=4.2"></script>
 </body>
 </html>

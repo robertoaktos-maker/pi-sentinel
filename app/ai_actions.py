@@ -15,8 +15,14 @@ import time
 from datetime import datetime
 from typing import Any
 
-from . import db
-from .ai_analyst import ask_ai
+from . import db, soc_engine
+from .ai_analyst import (
+    analyze_siem_events_with_ai,
+    analyze_soc_case_with_ai,
+    analyze_soc_posture_with_ai,
+    ask_ai,
+)
+from .auth import get_login_guard_status
 from .backup_manager import create_backup
 from .config import load_settings
 from .device_classifier import classify_all_lan_devices
@@ -59,6 +65,13 @@ Ações permitidas (use SOMENTE estas):
 - "create_backup": {} -> Faz backup imediato no NAS USB.
 - "send_wol": {} -> Envia Wake-on-LAN para ligar o PC padrão.
 - "clear_alerts": {} -> Marca alertas antigos/lidos como reconhecidos.
+- "clear_outages": {} -> Apaga todos os registros antigos de erros de queda (energia, subtensão 5V, reboot, quedas WAN/DNS, quedas de serviço e falsos alarmes de aparelho crítico offline).
+- "soc_security_sweep": {} -> Playbook completo SOC: correlaciona eventos 24h em Casos MITRE ATT&CK, verifica ARP Guard (MITM), Honeypot, integridade criptográfica do Audit Log SHA-256, SIEM (Syslog/EDR) e gera análise executiva de segurança com a IA.
+- "analyze_soc_case": {"case_id": 0} -> Executa triagem forense com IA de um Caso SOC específico (ou do caso aberto mais crítico se case_id=0), salva o parecer nas notas do caso e move para triagem.
+- "contain_soc_case": {"case_id": 0} -> Contém um Caso SOC aberto (aplica Quarentena L2 no IP/MAC da entidade respeitando trava anti-autobloqueio, marca caso como 'contained' e registra no Audit Log SHA-256).
+- "verify_audit_integrity": {} -> Verifica criptograficamente a cadeia SHA-256 do Audit Log, sessões ativas e bloqueios de força bruta.
+- "analyze_siem_threats": {} -> Analisa com IA os eventos recentes do SIEM (Syslog UDP e Micro-Agente Windows EDR).
+- "check_arp_and_honeypot": {} -> Verifica integridade ARP do gateway contra MITM e atividade recente nas portas-isca do Honeypot.
 
 Se o pedido não corresponder a nenhuma ação operacional ou for só uma pergunta, retorne "actions": [] e responda em "reply".
 """
@@ -262,8 +275,66 @@ def _fast_parse_command(text: str) -> dict[str, Any] | None:
     low = raw.lower()
     if not low:
         return None
+    if "arp" in low and "honeypot" in low:
+        return {
+            "reply": "Verificando integridade ARP do roteador (anti-MITM) e atividade do Honeypot LAN.",
+            "avatar_pose": "analyzing",
+            "actions": [{"action": "check_arp_and_honeypot", "params": {}}],
+        }
     if any(sep in low for sep in (' e ', ' depois ', ',', ';')):
         return None
+
+    # SOC Full Security Sweep & AI Analysis
+    if any(k in low for k in ("varredura soc", "analise soc", "análise soc", "analise de seguranca", "análise de segurança", "auditoria soc", "postura soc", "postura de seguranca", "postura de segurança", "checar seguranca", "checar segurança", "verificar seguranca", "verificar segurança", "analisar seguranca", "analisar segurança")):
+        return {
+            "reply": "Executando Playbook Completo de Segurança SOC (Correlação MITRE, ARP, Honeypot, Audit SHA-256, SIEM e análise IA).",
+            "avatar_pose": "analyzing",
+            "actions": [{"action": "soc_security_sweep", "params": {}}],
+        }
+
+    # Contain specific SOC case
+    if any(k in low for k in ("conter caso", "isolar caso", "bloquear caso", "quarentenar caso")):
+        m_id = re.search(r"#?(\d+)", low)
+        cid = int(m_id.group(1)) if m_id else 0
+        return {
+            "reply": f"Executando contenção de segurança no Caso SOC {'#' + str(cid) if cid else 'mais crítico aberto'}.",
+            "avatar_pose": "anomaly",
+            "actions": [{"action": "contain_soc_case", "params": {"case_id": cid}}],
+        }
+
+    # AI Forensic Triage on SOC case(s)
+    if any(k in low for k in ("analisar caso", "analise caso", "analise o caso", "triagem soc", "analisar incidente", "analisar ameaca", "analisar ameaça", "casos soc")):
+        m_id = re.search(r"#?(\d+)", low)
+        cid = int(m_id.group(1)) if m_id else 0
+        return {
+            "reply": f"Executando análise forense SOC com IA no caso {'#' + str(cid) if cid else 'mais crítico aberto'}.",
+            "avatar_pose": "analyzing",
+            "actions": [{"action": "analyze_soc_case", "params": {"case_id": cid}}],
+        }
+
+    # Verify Audit Log SHA-256 Integrity
+    if any(k in low for k in ("verificar auditoria", "integridade", "audit log", "cadeia sha", "sha256", "sha-256")):
+        return {
+            "reply": "Verificando integridade criptográfica da cadeia Audit Log SHA-256 e sessões ativas.",
+            "avatar_pose": "analyzing",
+            "actions": [{"action": "verify_audit_integrity", "params": {}}],
+        }
+
+    # Analyze SIEM (Syslog + Endpoint Windows) with AI
+    if any(k in low for k in ("analisar siem", "analisar syslog", "analisar logs", "ameacas siem", "ameaças siem", "eventos siem", "eventos windows", "edr")):
+        return {
+            "reply": "Analisando eventos SIEM (Syslog e Endpoints Windows) com IA em busca de ameaças e persistência.",
+            "avatar_pose": "analyzing",
+            "actions": [{"action": "analyze_siem_threats", "params": {}}],
+        }
+
+    # Check ARP Spoofing Guard & Honeypot
+    if any(k in low for k in ("arp", "mitm", "honeypot", "isca")):
+        return {
+            "reply": "Verificando integridade ARP do roteador (anti-MITM) e atividade do Honeypot LAN.",
+            "avatar_pose": "analyzing",
+            "actions": [{"action": "check_arp_and_honeypot", "params": {}}],
+        }
 
     # Auto-heal / fix errors
     if any(k in low for k in ("corrigir erro", "corrija erro", "corrigir tudo", "auto reparo", "auto-reparo", "consertar", "arrumar erro", "limpar erro", "reparar sistema", "saude do sistema")):
@@ -271,6 +342,14 @@ def _fast_parse_command(text: str) -> dict[str, Any] | None:
             "reply": "Executando auto-reparo completo dos serviços, cache DNS, NAS USB e alertas do Pi-Sentinel.",
             "avatar_pose": "analyzing",
             "actions": [{"action": "auto_heal", "params": {}}],
+        }
+
+    # Clear outage / power / drop history
+    if any(k in low for k in ("apagar erros de queda", "limpar erros de queda", "apagar queda", "limpar queda", "zerar queda", "limpar quedas", "apagar quedas")):
+        return {
+            "reply": "Apagando todos os registros antigos de erros de queda (energia, subtensão 5V, WAN, DNS e serviços).",
+            "avatar_pose": "success",
+            "actions": [{"action": "clear_outages", "params": {}}],
         }
 
     # Clear / acknowledge alerts
@@ -470,6 +549,17 @@ def _plan_with_ai(command: str) -> dict[str, Any]:
             for d in devs[:30]
         ],
         "em_quarentena": [{"ip": q.get("ip"), "mac": q.get("mac")} for q in q_devs],
+        "casos_soc_abertos": [
+            {
+                "id": c.get("id"),
+                "titulo": c.get("title"),
+                "entidade": c.get("entity_id"),
+                "risco": c.get("risk_score"),
+                "status": c.get("status"),
+                "mitre": [t.get("id") for t in (c.get("mitre_techniques") or [])],
+            }
+            for c in db.list_soc_cases(status="open", limit=10)
+        ],
     }
     res = ask_ai(
         f"{ACTION_CATALOG_PROMPT}\n\nPedido do operador: {command}",
@@ -747,6 +837,237 @@ def execute_ai_command(command: str, ctx: dict[str, Any], requester_ip: str = ""
                     n_tl = cur_tl.rowcount or 0
                 item_res = {"action": act, "ok": True, "summary": f"🧹 {n} alerta(s) e {n_tl} evento(s) zerado(s) com sucesso."}
                 final_pose = "success"
+
+            elif act == "clear_outages":
+                res = db.clear_outage_errors()
+                hg = ctx.get("health_guard")
+                if hg:
+                    try:
+                        hg.sample_pi_health_now()
+                    except Exception:
+                        pass
+                db.add_audit_log(
+                    "system.clear_outages",
+                    actor="ai_soc",
+                    role="admin",
+                    ip=requester_ip,
+                    target="outage_history",
+                    status="ok",
+                    details=res,
+                )
+                item_res = {
+                    "action": act,
+                    "ok": True,
+                    "summary": (
+                        f"🧹 Erros de queda apagados: {res['alerts_deleted']} alerta(s), "
+                        f"{res['timeline_deleted']} evento(s) na timeline, {res['wan_outages_deleted']} falha(s) WAN/DNS, "
+                        f"{res['power_samples_deleted']} amostra(s) de subtensão e "
+                        f"{res['false_critical_watch_cleared']} vigia(s) fantasma limpa(s)."
+                    ),
+                    "data": res,
+                }
+                final_pose = "success"
+
+            elif act == "soc_security_sweep":
+                corr = soc_engine.correlate_recent_timeline(hours=24)
+                metrics = soc_engine.compute_soc_metrics()
+                chain = db.verify_audit_chain()
+                ag_st = ctx.get("arp_guard").check_once() if ctx.get("arp_guard") else {}
+                hp_st = ctx.get("honeypot").status() if ctx.get("honeypot") else {}
+                sl_st = ctx.get("syslog_receiver").status() if ctx.get("syslog_receiver") else {}
+                open_cases = db.list_soc_cases(status="open", limit=8)
+                recent_siem = db.list_siem_events(limit=15)
+                sweep_payload = {
+                    "kpis_soc": metrics,
+                    "casos_abertos": open_cases,
+                    "arp_guard": ag_st,
+                    "honeypot": hp_st,
+                    "syslog": sl_st,
+                    "cadeia_audit_sha256": chain,
+                    "login_guard": get_login_guard_status(),
+                    "eventos_siem_recentes": recent_siem,
+                }
+                ai_res = analyze_soc_posture_with_ai(sweep_payload)
+                ai_txt = ai_res.get("text") or ""
+                chain_ok = bool(chain.get("ok"))
+                arp_ok = bool(ag_st.get("gateway_ok", True))
+                has_crit = int(metrics.get("critical_open") or 0) > 0 or not chain_ok or not arp_ok
+                summary = (
+                    f"🛡️ Varredura SOC concluída: {metrics.get('open_cases', 0)} caso(s) aberto(s) "
+                    f"({metrics.get('critical_open', 0)} crítico(s)) • Audit SHA-256: {'Íntegra' if chain_ok else 'VIOLADA'} • "
+                    f"ARP: {'Íntegro' if arp_ok else 'ALERTA MITM'} • Honeypot 24h: {hp_st.get('hits_24h', 0)} hit(s) • "
+                    f"SIEM 24h: {metrics.get('siem_events_24h', 0)} evento(s)."
+                )
+                db.add_audit_log(
+                    "ai.soc_security_sweep",
+                    actor="ai_soc",
+                    role="analyst",
+                    ip=requester_ip,
+                    target="soc_posture",
+                    status="ok" if not has_crit else "warn",
+                    details={"open_cases": metrics.get("open_cases", 0), "audit_ok": chain_ok, "arp_ok": arp_ok},
+                )
+                item_res = {
+                    "action": act,
+                    "ok": chain_ok and arp_ok,
+                    "summary": summary,
+                    "ai_analysis": ai_txt,
+                    "ai_model": ai_res.get("model") or ai_res.get("provider") or "",
+                    "data": {"metrics": metrics, "audit_chain": chain, "arp_ok": arp_ok, "correlated": corr.get("processed", 0)},
+                }
+                final_pose = "anomaly" if has_crit else "success"
+
+            elif act == "analyze_soc_case":
+                cid = int(params.get("case_id") or 0)
+                if cid <= 0:
+                    open_list = db.list_soc_cases(status="open", limit=1)
+                    if not open_list:
+                        soc_engine.correlate_recent_timeline(hours=24)
+                        open_list = db.list_soc_cases(status="open", limit=1)
+                    cid = int(open_list[0]["id"]) if open_list else 0
+                if cid <= 0:
+                    item_res = {
+                        "action": act,
+                        "ok": True,
+                        "summary": "✅ Nenhum caso SOC aberto no momento para analisar — a rede está limpa!",
+                    }
+                    final_pose = "success"
+                else:
+                    case = db.get_soc_case(cid)
+                    if not case:
+                        item_res = {"action": act, "ok": False, "summary": f"Caso SOC #{cid} não encontrado."}
+                    else:
+                        ai_res = analyze_soc_case_with_ai(case)
+                        ai_txt = ai_res.get("text") or "Sem resposta da IA."
+                        if ai_res.get("ok"):
+                            new_st = "triaging" if case.get("status") == "new" else None
+                            prev_notes = (case.get("notes") or "").strip()
+                            stamp = fmt_ts(int(time.time()))
+                            note_block = f"[Análise IA {stamp}]\n{ai_txt[:1500]}"
+                            merged_notes = f"{note_block}\n\n{prev_notes}"[:1950] if prev_notes else note_block
+                            db.update_soc_case_status(cid, status=new_st, notes=merged_notes)
+                        techs = ", ".join(t.get("id", "") for t in (case.get("mitre_techniques") or []))
+                        item_res = {
+                            "action": act,
+                            "ok": bool(ai_res.get("ok")),
+                            "summary": f"🧠 Análise forense IA concluída para Caso #{cid} ({case.get('entity_id')} • Risco {case.get('risk_score')}/100 • MITRE: {techs or '--'}).",
+                            "ai_analysis": ai_txt,
+                            "ai_model": ai_res.get("model") or ai_res.get("provider") or "",
+                            "data": {"case_id": cid, "entity_id": case.get("entity_id"), "risk_score": case.get("risk_score")},
+                        }
+                        final_pose = "anomaly" if int(case.get("risk_score") or 0) >= 75 else "success"
+
+            elif act == "contain_soc_case":
+                cid = int(params.get("case_id") or 0)
+                if cid <= 0:
+                    open_list = db.list_soc_cases(status="open", limit=1)
+                    cid = int(open_list[0]["id"]) if open_list else 0
+                case = db.get_soc_case(cid) if cid > 0 else None
+                if not case:
+                    item_res = {"action": act, "ok": False, "summary": "Nenhum caso SOC aberto encontrado para contenção."}
+                else:
+                    ent = str(case.get("entity_id") or "").strip()
+                    mac, ip, label = _resolve_device_target(ent)
+                    q_note = ""
+                    if ip:
+                        qr = qm.quarantine_device(
+                            mac=mac,
+                            ip=ip,
+                            reason=f"Contenção SOC IA — Caso #{cid}: {case.get('title', '')[:80]}",
+                            source="ai_soc_contain",
+                            requester_ip=requester_ip,
+                        )
+                        if not qr.get("ok"):
+                            item_res = {
+                                "action": act,
+                                "ok": False,
+                                "summary": f"Contenção bloqueada pela trava de segurança para {ent}: {qr.get('error', 'IP protegido')}",
+                            }
+                            final_pose = "warning"
+                            if not item_res["ok"]:
+                                any_fail = True
+                            results.append(item_res)
+                            continue
+                        q_note = f"Quarentena L2 aplicada em {label} ({ip})."
+                    else:
+                        q_note = f"Caso marcado como contido (entidade '{ent}' sem IP LAN quarentenável)."
+                    db.update_soc_case_status(
+                        cid,
+                        status="contained",
+                        assignee="ai_soc",
+                        notes=f"[Contenção IA {fmt_ts(int(time.time()))}] {q_note}\n" + (case.get("notes") or ""),
+                    )
+                    db.add_audit_log(
+                        "ai.soc_case_contain",
+                        actor="ai_soc",
+                        role="analyst",
+                        ip=requester_ip,
+                        target=f"case:{cid}:{ent}",
+                        status="ok",
+                        details={"quarantined_ip": ip, "quarantined_mac": mac},
+                    )
+                    item_res = {
+                        "action": act,
+                        "ok": True,
+                        "summary": f"🔒 Caso SOC #{cid} CONTIDO com segurança! {q_note}",
+                        "data": {"case_id": cid, "ip": ip, "mac": mac},
+                    }
+                    final_pose = "anomaly"
+
+            elif act == "verify_audit_integrity":
+                chain = db.verify_audit_chain()
+                sessions = db.list_active_sessions()
+                lg = get_login_guard_status()
+                ok_c = bool(chain.get("ok"))
+                item_res = {
+                    "action": act,
+                    "ok": ok_c,
+                    "summary": (
+                        f"🔐 Cadeia Audit Log SHA-256 {'ÍNTEGRA' if ok_c else 'VIOLADA'} ({chain.get('total', 0)} registros verificados) • "
+                        f"{len(sessions)} sessão(ões) ativa(s) • {lg.get('locked_count', 0)} IP(s) bloqueado(s) por força bruta."
+                    ),
+                    "data": {"chain": chain, "active_sessions": len(sessions), "login_guard": lg},
+                }
+                final_pose = "success" if ok_c else "anomaly"
+
+            elif act == "analyze_siem_threats":
+                evts = db.list_siem_events(limit=35)
+                if not evts:
+                    item_res = {
+                        "action": act,
+                        "ok": True,
+                        "summary": "📡 Nenhum evento SIEM (Syslog ou Endpoint Windows) registrado ainda para analisar.",
+                    }
+                    final_pose = "success"
+                else:
+                    ai_res = analyze_siem_events_with_ai(evts)
+                    hi = sum(1 for e in evts if e.get("severity") in ("critical", "high"))
+                    item_res = {
+                        "action": act,
+                        "ok": bool(ai_res.get("ok")),
+                        "summary": f"📡 Análise SIEM concluída ({len(evts)} eventos recentes, {hi} alto/crítico).",
+                        "ai_analysis": ai_res.get("text") or "",
+                        "ai_model": ai_res.get("model") or ai_res.get("provider") or "",
+                        "data": {"total_analyzed": len(evts), "high_or_critical": hi},
+                    }
+                    final_pose = "anomaly" if hi > 0 else "success"
+
+            elif act == "check_arp_and_honeypot":
+                ag = ctx.get("arp_guard")
+                hp = ctx.get("honeypot")
+                ag_st = ag.check_once() if ag else {"gateway_ok": True, "status_label": "N/D"}
+                hp_st = hp.status() if hp else {"enabled": False, "hits_24h": 0, "active_ports": []}
+                ok_all = bool(ag_st.get("gateway_ok", True)) and int(hp_st.get("hits_24h") or 0) == 0
+                item_res = {
+                    "action": act,
+                    "ok": bool(ag_st.get("gateway_ok", True)),
+                    "summary": (
+                        f"🎯 ARP Guard: {ag_st.get('status_label', 'OK')} (GW {ag_st.get('gateway_ip', '--')} • MAC {ag_st.get('current_gateway_mac', '--')}) • "
+                        f"Honeypot ({', '.join(str(p) for p in hp_st.get('active_ports', []))}): {hp_st.get('hits_24h', 0)} ataque(s) nas últimas 24h."
+                    ),
+                    "data": {"arp_guard": ag_st, "honeypot": hp_st},
+                }
+                final_pose = "success" if ok_all else "anomaly"
 
             else:
                 item_res = {"action": act, "ok": False, "summary": f"Ação desconhecida ou não permitida: {act}"}

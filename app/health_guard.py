@@ -36,6 +36,7 @@ class SystemHealthAndSecurityGuard:
         self._updates_cache: dict[str, Any] = {}
         self._updates_ts: float = 0.0
         self.ssh_recent_fails: dict[str, int] = {}
+        self.kernel_undervoltage_10m: int = 0
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -390,6 +391,63 @@ class SystemHealthAndSecurityGuard:
                 th_now = bool(val & 0x4)
         except Exception:
             pass
+
+        # Catch brief 5V undervoltage spikes logged by the Linux kernel between 2-min vcgencmd samples
+        uv_kernel_cnt = 0
+        try:
+            kp = subprocess.run(
+                ["journalctl", "-k", "--since", "10 min ago", "--no-pager", "-q"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            uv_kernel_cnt = sum(1 for ln in kp.stdout.splitlines() if "Undervoltage detected" in ln)
+        except Exception:
+            pass
+        self.kernel_undervoltage_10m = uv_kernel_cnt
+        if uv_kernel_cnt > 0:
+            uv_now = True
+
+        if uv_kernel_cnt >= 3:
+            now_ts = int(time.time())
+            title = f"Subtensão 5V recorrente no Raspberry Pi ({uv_kernel_cnt}x em 10 min)"
+            ev = db.add_timeline_event(
+                kind="undervoltage",
+                severity="high",
+                title=title,
+                question=f"O kernel detectou {uv_kernel_cnt} quedas de tensão 5V nos últimos 10 min (vcgencmd={th_hex}).",
+                evidence={"ocorrencias_10min": uv_kernel_cnt, "throttled_hex": th_hex, "horario": fmt_ts(now_ts)},
+                entity_type="system",
+                entity_id="pi_power_5v",
+                status="open",
+                source_id="pi_undervoltage_burst",
+                dedupe_seconds=3600,
+                sensor="health_guard",
+                category="disponibilidade",
+                confidence="confirmado",
+                impact="Fonte 5V fraca ou cabo micro-USB com queda de tensão pode causar reinícios e falha do disco USB.",
+                situation="em_analise",
+            )
+            alert = db.add_alert(
+                category="SISTEMA",
+                severity="high",
+                title=title,
+                details=f"{uv_kernel_cnt} eventos 'Undervoltage detected' no kernel em 10 min ({th_hex}).",
+                source_id="pi_undervoltage_burst",
+                dedupe_seconds=3600,
+            )
+            if alert:
+                alert.update({
+                    "event_category": "disponibilidade",
+                    "confidence": "confirmado",
+                    "impact": "Risco de reinício inesperado e corrupção do SD por falta de corrente 5V.",
+                    "situation": "em_analise",
+                    "next_action": "Use fonte dedicada 5.1V 2.5A/3A e cabo curto ou hub USB alimentado.",
+                    "last_verification": f"Kernel verificado às {fmt_ts(now_ts)}.",
+                    "timeline_event_id": ev["id"] if ev else None,
+                })
+                self._emit(alert)
 
         return db.add_pi_health_sample(
             temp_c=temp_c,

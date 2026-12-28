@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Entrar — Pi-Sentinel</title>
+  <title>Entrar — Pi-Sentinel SOC</title>
   <link rel="icon" type="image/png" href="/static/favicon.png?v=5.1" />
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=5.1" />
   <link rel="stylesheet" href="/static/styles.css?v=5.1" />
@@ -17,7 +17,7 @@
     }
     .login-card {
       width: 100%;
-      max-width: 380px;
+      max-width: 400px;
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius-md);
@@ -36,7 +36,7 @@
     .login-sub {
       font-size: 13px;
       color: var(--text-secondary);
-      margin-bottom: 18px;
+      margin-bottom: 16px;
     }
     .login-err {
       display: none;
@@ -47,6 +47,20 @@
       color: var(--crit-text);
       font-size: 13px;
     }
+    .login-info {
+      display: none;
+      margin-bottom: 12px;
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      color: var(--text);
+      font-size: 12px;
+      line-height: 1.45;
+    }
+    .hidden {
+      display: none !important;
+    }
   </style>
 </head>
 <body>
@@ -55,9 +69,12 @@
       <div class="login-brand">
         <img class="login-logo" src="/static/logo.png?v=5.1" alt="Pi-Sentinel" />
       </div>
-      <h1 class="sr-only" id="login-heading">Pi-Sentinel</h1>
-      <p class="login-sub">Acesso restrito ao painel de monitoramento.</p>
+      <h1 class="sr-only" id="login-heading">Pi-Sentinel SOC</h1>
+      <p class="login-sub" id="login-sub">Acesso restrito ao painel de monitoramento SOC.</p>
+      <div class="login-info" id="login-info"></div>
       <div class="login-err" id="login-err" role="alert"></div>
+
+      <!-- Standard Login Form -->
       <form id="login-form" style="display:flex;flex-direction:column;gap:12px;">
         <div class="field">
           <label for="u">Usuário</label>
@@ -67,19 +84,85 @@
           <label for="p">Senha</label>
           <input class="input" id="p" name="password" type="password" autocomplete="current-password" required autofocus />
         </div>
+        <div class="field hidden" id="totp-wrap">
+          <label for="totp">Código 2FA (Autenticador)</label>
+          <input class="input mono" id="totp" name="totp_code" type="text" inputmode="numeric" pattern="[0-9\s-]{6,8}" maxlength="8" placeholder="000000" autocomplete="one-time-code" />
+        </div>
         <button class="btn btn-primary" type="submit" id="btn-submit" style="width:100%;margin-top:4px;">Entrar</button>
       </form>
+
+      <!-- First-Run Setup Form (shown only when zero users exist) -->
+      <form id="setup-form" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="field">
+          <label for="su">Usuário Administrador</label>
+          <input class="input" id="su" name="username" type="text" value="admin" autocomplete="username" required />
+        </div>
+        <div class="field">
+          <label for="sp">Senha Forte (mín. 10 caracteres)</label>
+          <input class="input" id="sp" name="password" type="password" autocomplete="new-password" required minlength="10" />
+        </div>
+        <div class="field">
+          <label for="sp2">Confirmar Senha</label>
+          <input class="input" id="sp2" name="password_confirm" type="password" autocomplete="new-password" required minlength="10" />
+        </div>
+        <button class="btn btn-primary" type="submit" id="btn-setup" style="width:100%;margin-top:4px;">Criar Administrador</button>
+      </form>
+
       <div style="margin-top:18px;padding-top:12px;border-top:1px solid var(--border);font-size:12px;color:var(--text-secondary);text-align:center;">
         Desenvolvido por <strong style="color:var(--text);">Roberto Felix Vieira</strong>
       </div>
     </section>
   </main>
   <script>
-    document.getElementById("login-form").addEventListener("submit", async (ev) => {
+    const errEl = document.getElementById("login-err");
+    const infoEl = document.getElementById("login-info");
+    const subEl = document.getElementById("login-sub");
+    const loginForm = document.getElementById("login-form");
+    const setupForm = document.getElementById("setup-form");
+    const totpWrap = document.getElementById("totp-wrap");
+    const totpInput = document.getElementById("totp");
+
+    function safeNextUrl() {
+      const qNext = new URLSearchParams(window.location.search).get("next");
+      if (qNext && qNext.startsWith("/") && !qNext.startsWith("//")) return qNext;
+      const cur = window.location.pathname || "/";
+      if (cur && cur !== "/login" && cur.startsWith("/") && !cur.startsWith("//")) return cur;
+      return "/";
+    }
+
+    function showErr(msg) {
+      errEl.textContent = msg;
+      errEl.style.display = "block";
+    }
+
+    function clearErr() {
+      errEl.style.display = "none";
+      errEl.textContent = "";
+    }
+
+    (async function initAuthMode() {
+      try {
+        const res = await fetch("/api/auth/me", { cache: "no-store" });
+        const me = await res.json().catch(() => ({}));
+        if (me.authenticated) {
+          window.location.href = safeNextUrl();
+          return;
+        }
+        if (me.setup_required) {
+          loginForm.classList.add("hidden");
+          setupForm.classList.remove("hidden");
+          subEl.textContent = "Configuração inicial do administrador SOC.";
+          infoEl.textContent = "Nenhuma conta configurada. Crie o administrador com senha forte (mínimo 10 caracteres combinando letras e números ou símbolos).";
+          infoEl.style.display = "block";
+          document.getElementById("sp").focus();
+        }
+      } catch (e) {}
+    })();
+
+    loginForm.addEventListener("submit", async (ev) => {
       ev.preventDefault();
       const btn = document.getElementById("btn-submit");
-      const err = document.getElementById("login-err");
-      err.style.display = "none";
+      clearErr();
       btn.disabled = true;
       btn.textContent = "Verificando...";
       try {
@@ -89,17 +172,54 @@
           body: JSON.stringify({
             username: document.getElementById("u").value.trim(),
             password: document.getElementById("p").value,
+            totp_code: totpInput.value.trim(),
           }),
         });
         const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.detail || "Falha no login.");
-        const next = new URLSearchParams(window.location.search).get("next") || "/";
-        window.location.href = next.startsWith("/") ? next : "/";
+        if (!res.ok) {
+          if (data.totp_required) {
+            totpWrap.classList.remove("hidden");
+            totpInput.required = true;
+            totpInput.focus();
+          }
+          throw new Error(data.detail || "Falha no login.");
+        }
+        window.location.href = safeNextUrl();
       } catch (e) {
-        err.textContent = e.message;
-        err.style.display = "block";
+        showErr(e.message);
         btn.disabled = false;
         btn.textContent = "Entrar";
+      }
+    });
+
+    setupForm.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const btn = document.getElementById("btn-setup");
+      clearErr();
+      const pw = document.getElementById("sp").value;
+      const pw2 = document.getElementById("sp2").value;
+      if (pw !== pw2) {
+        showErr("As senhas não conferem.");
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = "Criando conta...";
+      try {
+        const res = await fetch("/api/auth/setup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            username: document.getElementById("su").value.trim(),
+            password: pw,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || "Falha na configuração inicial.");
+        window.location.href = "/";
+      } catch (e) {
+        showErr(e.message);
+        btn.disabled = false;
+        btn.textContent = "Criar Administrador";
       }
     });
   </script>

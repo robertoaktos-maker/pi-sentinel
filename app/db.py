@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import sqlite3
 import threading
@@ -213,6 +215,104 @@ def init_db() -> None:
                 throttled_now INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS idx_pi_health_ts ON pi_health_samples(ts);
+
+            CREATE TABLE IF NOT EXISTS users (
+                username TEXT PRIMARY KEY,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'analyst',
+                totp_secret TEXT DEFAULT '',
+                totp_enabled INTEGER DEFAULT 0,
+                disabled INTEGER DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                last_login_at INTEGER DEFAULT 0,
+                last_login_ip TEXT DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS sessions (
+                jti TEXT PRIMARY KEY,
+                username TEXT NOT NULL,
+                role TEXT NOT NULL,
+                ip TEXT DEFAULT '',
+                user_agent TEXT DEFAULT '',
+                created_at INTEGER NOT NULL,
+                last_seen_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                revoked INTEGER DEFAULT 0,
+                revoked_at INTEGER DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(username, revoked, expires_at);
+
+            CREATE TABLE IF NOT EXISTS audit_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts INTEGER NOT NULL,
+                actor TEXT NOT NULL,
+                role TEXT DEFAULT '',
+                ip TEXT DEFAULT '',
+                action TEXT NOT NULL,
+                target TEXT DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'ok',
+                details TEXT DEFAULT '{}',
+                prev_hash TEXT NOT NULL,
+                entry_hash TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts DESC);
+            CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_log(action, ts DESC);
+
+            CREATE TABLE IF NOT EXISTS soc_cases (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                case_key TEXT NOT NULL,
+                title TEXT NOT NULL,
+                entity_id TEXT DEFAULT '',
+                entity_type TEXT DEFAULT 'host',
+                severity TEXT NOT NULL DEFAULT 'warn',
+                risk_score INTEGER NOT NULL DEFAULT 30,
+                status TEXT NOT NULL DEFAULT 'new',
+                mitre_tactics TEXT DEFAULT '[]',
+                mitre_techniques TEXT DEFAULT '[]',
+                sensors TEXT DEFAULT '[]',
+                event_count INTEGER NOT NULL DEFAULT 1,
+                assignee TEXT DEFAULT '',
+                notes TEXT DEFAULT '',
+                created_at INTEGER NOT NULL,
+                first_event_at INTEGER NOT NULL,
+                triaged_at INTEGER DEFAULT 0,
+                contained_at INTEGER DEFAULT 0,
+                resolved_at INTEGER DEFAULT 0,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_soc_cases_status ON soc_cases(status, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_soc_cases_entity ON soc_cases(entity_id, status, updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS soc_case_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                case_id INTEGER NOT NULL,
+                ts INTEGER NOT NULL,
+                sensor TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                severity TEXT NOT NULL,
+                title TEXT NOT NULL,
+                mitre_id TEXT DEFAULT '',
+                mitre_tactic TEXT DEFAULT '',
+                details TEXT DEFAULT '{}'
+            );
+            CREATE INDEX IF NOT EXISTS idx_soc_case_events_case ON soc_case_events(case_id, ts DESC);
+
+            CREATE TABLE IF NOT EXISTS siem_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts INTEGER NOT NULL,
+                source_type TEXT NOT NULL,
+                source_host TEXT DEFAULT '',
+                source_ip TEXT DEFAULT '',
+                facility TEXT DEFAULT '',
+                severity TEXT NOT NULL DEFAULT 'info',
+                event_code TEXT DEFAULT '',
+                mitre_id TEXT DEFAULT '',
+                message TEXT NOT NULL,
+                raw TEXT DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_siem_ts ON siem_events(ts DESC);
+            CREATE INDEX IF NOT EXISTS idx_siem_src ON siem_events(source_type, ts DESC);
             """
         )
         # Non-destructive migration for existing timeline_events tables
@@ -1453,3 +1553,776 @@ def list_pi_health_samples(hours: int = 24, max_points: int = 240) -> list[dict[
             idx += step
         rows = picked
     return rows
+
+
+# ==================== USERS, RBAC & SESSIONS ====================
+
+VALID_ROLES = ("admin", "analyst", "viewer")
+
+
+def _public_user_row(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "username": row["username"],
+        "role": row["role"],
+        "totp_enabled": bool(row.get("totp_enabled")),
+        "disabled": bool(row.get("disabled")),
+        "created_at": int(row.get("created_at") or 0),
+        "updated_at": int(row.get("updated_at") or 0),
+        "last_login_at": int(row.get("last_login_at") or 0),
+        "last_login_ip": row.get("last_login_ip") or "",
+    }
+
+
+def count_users(active_only: bool = False) -> int:
+    sql = "SELECT COUNT(*) AS c FROM users WHERE disabled = 0" if active_only else "SELECT COUNT(*) AS c FROM users"
+    with get_conn() as conn:
+        row = conn.execute(sql).fetchone()
+        return int(row["c"]) if row else 0
+
+
+def count_admins(active_only: bool = True) -> int:
+    sql = (
+        "SELECT COUNT(*) AS c FROM users WHERE role = 'admin' AND disabled = 0"
+        if active_only
+        else "SELECT COUNT(*) AS c FROM users WHERE role = 'admin'"
+    )
+    with get_conn() as conn:
+        row = conn.execute(sql).fetchone()
+        return int(row["c"]) if row else 0
+
+
+def get_user(username: str) -> dict[str, Any] | None:
+    uname = (username or "").strip().lower()
+    if not uname:
+        return None
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM users WHERE username = ?", (uname,)).fetchone()
+        return dict(row) if row else None
+
+
+def list_users() -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM users ORDER BY CASE role WHEN 'admin' THEN 0 WHEN 'analyst' THEN 1 ELSE 2 END, username ASC"
+        ).fetchall()
+    return [_public_user_row(dict(r)) for r in rows]
+
+
+def create_user(username: str, password_hash: str, role: str = "analyst") -> dict[str, Any]:
+    uname = (username or "").strip().lower()
+    if not uname:
+        raise ValueError("Nome de usuário inválido.")
+    r = (role or "analyst").strip().lower()
+    if r not in VALID_ROLES:
+        raise ValueError(f"Papel inválido: {role}")
+    now = int(time.time())
+    with get_conn() as conn:
+        conn.execute(
+            """INSERT INTO users (username, password_hash, role, totp_secret, totp_enabled, disabled, created_at, updated_at)
+               VALUES (?, ?, ?, '', 0, 0, ?, ?)""",
+            (uname, password_hash, r, now, now),
+        )
+        row = conn.execute("SELECT * FROM users WHERE username = ?", (uname,)).fetchone()
+    return _public_user_row(dict(row))
+
+
+def update_user(
+    username: str,
+    *,
+    password_hash: str | None = None,
+    role: str | None = None,
+    totp_secret: str | None = None,
+    totp_enabled: bool | None = None,
+    disabled: bool | None = None,
+) -> dict[str, Any] | None:
+    uname = (username or "").strip().lower()
+    sets: list[str] = []
+    params: list[Any] = []
+    if password_hash is not None:
+        sets.append("password_hash = ?")
+        params.append(password_hash)
+    if role is not None:
+        r = role.strip().lower()
+        if r not in VALID_ROLES:
+            raise ValueError(f"Papel inválido: {role}")
+        sets.append("role = ?")
+        params.append(r)
+    if totp_secret is not None:
+        sets.append("totp_secret = ?")
+        params.append(totp_secret)
+    if totp_enabled is not None:
+        sets.append("totp_enabled = ?")
+        params.append(1 if totp_enabled else 0)
+    if disabled is not None:
+        sets.append("disabled = ?")
+        params.append(1 if disabled else 0)
+    if not sets:
+        u = get_user(uname)
+        return _public_user_row(u) if u else None
+    sets.append("updated_at = ?")
+    params.append(int(time.time()))
+    params.append(uname)
+    with get_conn() as conn:
+        cur = conn.execute(f"UPDATE users SET {', '.join(sets)} WHERE username = ?", params)
+        if cur.rowcount == 0:
+            return None
+        row = conn.execute("SELECT * FROM users WHERE username = ?", (uname,)).fetchone()
+    return _public_user_row(dict(row)) if row else None
+
+
+def delete_user(username: str) -> bool:
+    uname = (username or "").strip().lower()
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM users WHERE username = ?", (uname,))
+        conn.execute("UPDATE sessions SET revoked = 1, revoked_at = ? WHERE username = ? AND revoked = 0", (int(time.time()), uname))
+        return cur.rowcount > 0
+
+
+def record_user_login(username: str, ip: str) -> None:
+    uname = (username or "").strip().lower()
+    now = int(time.time())
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE users SET last_login_at = ?, last_login_ip = ? WHERE username = ?",
+            (now, (ip or "")[:64], uname),
+        )
+
+
+def create_session_record(
+    jti: str,
+    username: str,
+    role: str,
+    ip: str,
+    user_agent: str,
+    expires_at: int,
+) -> dict[str, Any]:
+    now = int(time.time())
+    uname = (username or "").strip().lower()
+    ua = (user_agent or "")[:180]
+    ip_clean = (ip or "")[:64]
+    with get_conn() as conn:
+        conn.execute(
+            """INSERT INTO sessions (jti, username, role, ip, user_agent, created_at, last_seen_at, expires_at, revoked, revoked_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0)""",
+            (jti, uname, role, ip_clean, ua, now, now, int(expires_at)),
+        )
+        # Keep sessions table compact (drop sessions expired > 7 days ago)
+        conn.execute("DELETE FROM sessions WHERE expires_at < ?", (now - 7 * 86400,))
+    return {
+        "jti": jti,
+        "username": uname,
+        "role": role,
+        "ip": ip_clean,
+        "user_agent": ua,
+        "created_at": now,
+        "last_seen_at": now,
+        "expires_at": int(expires_at),
+    }
+
+
+def get_active_session(jti: str) -> dict[str, Any] | None:
+    if not jti:
+        return None
+    now = int(time.time())
+    with get_conn() as conn:
+        row = conn.execute(
+            """SELECT s.jti, s.username, s.role AS session_role, s.ip, s.user_agent,
+                      s.created_at, s.last_seen_at, s.expires_at,
+                      u.role AS current_role, u.disabled AS user_disabled
+               FROM sessions s
+               JOIN users u ON u.username = s.username
+               WHERE s.jti = ? AND s.revoked = 0 AND s.expires_at > ?""",
+            (jti, now),
+        ).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        if d.get("user_disabled"):
+            return None
+        # Throttle last_seen_at writes to once every 60s to protect Pi SD card
+        if now - int(d.get("last_seen_at") or 0) >= 60:
+            conn.execute("UPDATE sessions SET last_seen_at = ? WHERE jti = ?", (now, jti))
+            d["last_seen_at"] = now
+        d["role"] = d.get("current_role") or d.get("session_role") or "viewer"
+        return d
+
+
+def revoke_session(jti: str) -> bool:
+    if not jti:
+        return False
+    now = int(time.time())
+    with get_conn() as conn:
+        cur = conn.execute(
+            "UPDATE sessions SET revoked = 1, revoked_at = ? WHERE jti = ? AND revoked = 0",
+            (now, jti),
+        )
+        return cur.rowcount > 0
+
+
+def revoke_user_sessions(username: str, except_jti: str | None = None) -> int:
+    uname = (username or "").strip().lower()
+    now = int(time.time())
+    with get_conn() as conn:
+        if except_jti:
+            cur = conn.execute(
+                "UPDATE sessions SET revoked = 1, revoked_at = ? WHERE username = ? AND revoked = 0 AND jti != ?",
+                (now, uname, except_jti),
+            )
+        else:
+            cur = conn.execute(
+                "UPDATE sessions SET revoked = 1, revoked_at = ? WHERE username = ? AND revoked = 0",
+                (now, uname),
+            )
+        return int(cur.rowcount or 0)
+
+
+def list_active_sessions(username: str | None = None) -> list[dict[str, Any]]:
+    now = int(time.time())
+    with get_conn() as conn:
+        if username:
+            rows = conn.execute(
+                """SELECT jti, username, role, ip, user_agent, created_at, last_seen_at, expires_at
+                   FROM sessions WHERE username = ? AND revoked = 0 AND expires_at > ?
+                   ORDER BY last_seen_at DESC""",
+                (username.strip().lower(), now),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """SELECT jti, username, role, ip, user_agent, created_at, last_seen_at, expires_at
+                   FROM sessions WHERE revoked = 0 AND expires_at > ?
+                   ORDER BY last_seen_at DESC""",
+                (now,),
+            ).fetchall()
+    return [dict(r) for r in rows]
+
+
+# ==================== TAMPER-EVIDENT AUDIT LOG (SHA-256 CHAIN) ====================
+
+AUDIT_GENESIS_HASH = "0" * 64
+
+
+def _compute_audit_hash(
+    prev_hash: str,
+    ts: int,
+    actor: str,
+    role: str,
+    ip: str,
+    action: str,
+    target: str,
+    status: str,
+    details_json: str,
+) -> str:
+    payload = f"{prev_hash}|{ts}|{actor}|{role}|{ip}|{action}|{target}|{status}|{details_json}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def add_audit_log(
+    action: str,
+    *,
+    actor: str = "system",
+    role: str = "",
+    ip: str = "",
+    target: str = "",
+    status: str = "ok",
+    details: dict[str, Any] | None = None,
+    ts: int | None = None,
+) -> dict[str, Any]:
+    """Append an immutable hash-chained entry to the SOC audit log."""
+    now = int(ts or time.time())
+    actor_s = (actor or "system").strip()[:64]
+    role_s = (role or "").strip()[:24]
+    ip_s = (ip or "").strip()[:64]
+    action_s = (action or "unknown").strip()[:80]
+    target_s = (target or "").strip()[:160]
+    status_s = (status or "ok").strip()[:32]
+    details_json = json.dumps(details or {}, sort_keys=True, ensure_ascii=False)[:1200]
+
+    with get_conn() as conn:
+        prev_row = conn.execute(
+            "SELECT entry_hash FROM audit_log ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        prev_hash = str(prev_row["entry_hash"]) if prev_row else AUDIT_GENESIS_HASH
+        entry_hash = _compute_audit_hash(
+            prev_hash, now, actor_s, role_s, ip_s, action_s, target_s, status_s, details_json
+        )
+        cur = conn.execute(
+            """INSERT INTO audit_log
+               (ts, actor, role, ip, action, target, status, details, prev_hash, entry_hash)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (now, actor_s, role_s, ip_s, action_s, target_s, status_s, details_json, prev_hash, entry_hash),
+        )
+        row_id = int(cur.lastrowid)
+    return {
+        "id": row_id,
+        "ts": now,
+        "actor": actor_s,
+        "role": role_s,
+        "ip": ip_s,
+        "action": action_s,
+        "target": target_s,
+        "status": status_s,
+        "details": json.loads(details_json),
+        "prev_hash": prev_hash,
+        "entry_hash": entry_hash,
+    }
+
+
+def list_audit_logs(
+    limit: int = 100,
+    actor: str | None = None,
+    action: str | None = None,
+    status: str | None = None,
+) -> list[dict[str, Any]]:
+    limit = max(1, min(500, int(limit or 100)))
+    clauses: list[str] = []
+    params: list[Any] = []
+    if actor:
+        clauses.append("actor = ?")
+        params.append(actor.strip().lower())
+    if action:
+        clauses.append("action LIKE ?")
+        params.append(f"%{action.strip()}%")
+    if status:
+        clauses.append("status = ?")
+        params.append(status.strip().lower())
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.append(limit)
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"SELECT * FROM audit_log {where} ORDER BY id DESC LIMIT ?",
+            params,
+        ).fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["details"] = json.loads(d.get("details") or "{}")
+        except Exception:
+            d["details"] = {}
+        out.append(d)
+    return out
+
+
+def verify_audit_chain() -> dict[str, Any]:
+    """Verify full cryptographic SHA-256 chain integrity across audit_log."""
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM audit_log ORDER BY id ASC").fetchall()
+    expected_prev = AUDIT_GENESIS_HASH
+    checked = 0
+    for r in rows:
+        checked += 1
+        row_id = int(r["id"])
+        if r["prev_hash"] != expected_prev:
+            return {
+                "ok": False,
+                "total": len(rows),
+                "checked": checked,
+                "first_broken_id": row_id,
+                "reason": "prev_hash divergente (possível remoção ou reordenação de registro)",
+                "last_hash": expected_prev,
+            }
+        recomputed = _compute_audit_hash(
+            r["prev_hash"],
+            int(r["ts"]),
+            r["actor"],
+            r["role"],
+            r["ip"],
+            r["action"],
+            r["target"],
+            r["status"],
+            r["details"],
+        )
+        if not hashlib.sha256(recomputed.encode("ascii")).digest() == hashlib.sha256(str(r["entry_hash"]).encode("ascii")).digest():
+            return {
+                "ok": False,
+                "total": len(rows),
+                "checked": checked,
+                "first_broken_id": row_id,
+                "reason": "entry_hash inválido (possível adulteração do conteúdo do registro)",
+                "last_hash": expected_prev,
+            }
+        expected_prev = str(r["entry_hash"])
+    return {
+        "ok": True,
+        "total": len(rows),
+        "checked": checked,
+        "first_broken_id": None,
+        "reason": "Cadeia íntegra" if rows else "Nenhum registro de auditoria ainda",
+        "last_hash": expected_prev,
+    }
+
+
+# ==================== SOC CASES & SIEM EVENTS STORAGE ====================
+
+VALID_CASE_STATUSES = ("new", "triaging", "contained", "resolved", "false_positive")
+OPEN_CASE_STATUSES = ("new", "triaging", "contained")
+
+
+def _decode_case_row(row: dict[str, Any]) -> dict[str, Any]:
+    d = dict(row)
+    for k in ("mitre_tactics", "mitre_techniques", "sensors"):
+        try:
+            val = json.loads(d.get(k) or "[]")
+            d[k] = val if isinstance(val, list) else []
+        except Exception:
+            d[k] = []
+    return d
+
+
+def find_open_soc_case(entity_id: str, window_sec: int = 1800) -> dict[str, Any] | None:
+    ent = (entity_id or "").strip().lower()
+    if not ent:
+        return None
+    cutoff = int(time.time()) - max(60, int(window_sec))
+    with get_conn() as conn:
+        row = conn.execute(
+            """SELECT * FROM soc_cases
+               WHERE entity_id = ? AND status IN ('new', 'triaging', 'contained') AND updated_at >= ?
+               ORDER BY updated_at DESC LIMIT 1""",
+            (ent, cutoff),
+        ).fetchone()
+    return _decode_case_row(dict(row)) if row else None
+
+
+def create_soc_case(
+    *,
+    case_key: str,
+    title: str,
+    entity_id: str,
+    entity_type: str,
+    severity: str,
+    risk_score: int,
+    mitre_tactics: list[str],
+    mitre_techniques: list[dict[str, Any]],
+    sensors: list[str],
+    first_event_at: int | None = None,
+    notes: str = "",
+) -> dict[str, Any]:
+    now = int(time.time())
+    fe = int(first_event_at or now)
+    with get_conn() as conn:
+        cur = conn.execute(
+            """INSERT INTO soc_cases
+               (case_key, title, entity_id, entity_type, severity, risk_score, status,
+                mitre_tactics, mitre_techniques, sensors, event_count, assignee, notes,
+                created_at, first_event_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, 1, '', ?, ?, ?, ?)""",
+            (
+                case_key[:80],
+                title[:220],
+                (entity_id or "").strip().lower()[:96],
+                (entity_type or "host").strip()[:40],
+                severity,
+                max(0, min(100, int(risk_score))),
+                json.dumps(sorted(set(mitre_tactics)), ensure_ascii=False),
+                json.dumps(mitre_techniques, ensure_ascii=False),
+                json.dumps(sorted(set(sensors)), ensure_ascii=False),
+                notes[:1000],
+                now,
+                fe,
+                now,
+            ),
+        )
+        row = conn.execute("SELECT * FROM soc_cases WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _decode_case_row(dict(row))
+
+
+def append_soc_case_event(
+    case_id: int,
+    *,
+    sensor: str,
+    kind: str,
+    severity: str,
+    title: str,
+    mitre_id: str = "",
+    mitre_tactic: str = "",
+    details: dict[str, Any] | None = None,
+    ts: int | None = None,
+) -> dict[str, Any]:
+    now = int(ts or time.time())
+    det_json = json.dumps(details or {}, sort_keys=True, ensure_ascii=False)[:1200]
+    with get_conn() as conn:
+        cur = conn.execute(
+            """INSERT INTO soc_case_events
+               (case_id, ts, sensor, kind, severity, title, mitre_id, mitre_tactic, details)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (case_id, now, sensor[:48], kind[:64], severity[:24], title[:220], mitre_id[:32], mitre_tactic[:64], det_json),
+        )
+        ev_id = int(cur.lastrowid)
+    return {
+        "id": ev_id,
+        "case_id": case_id,
+        "ts": now,
+        "sensor": sensor,
+        "kind": kind,
+        "severity": severity,
+        "title": title,
+        "mitre_id": mitre_id,
+        "mitre_tactic": mitre_tactic,
+        "details": details or {},
+    }
+
+
+def update_soc_case_correlation(
+    case_id: int,
+    *,
+    title: str,
+    severity: str,
+    risk_score: int,
+    mitre_tactics: list[str],
+    mitre_techniques: list[dict[str, Any]],
+    sensors: list[str],
+    event_count: int,
+) -> dict[str, Any] | None:
+    now = int(time.time())
+    with get_conn() as conn:
+        cur = conn.execute(
+            """UPDATE soc_cases
+               SET title = ?, severity = ?, risk_score = ?, mitre_tactics = ?,
+                   mitre_techniques = ?, sensors = ?, event_count = ?, updated_at = ?
+               WHERE id = ?""",
+            (
+                title[:220],
+                severity,
+                max(0, min(100, int(risk_score))),
+                json.dumps(sorted(set(mitre_tactics)), ensure_ascii=False),
+                json.dumps(mitre_techniques, ensure_ascii=False),
+                json.dumps(sorted(set(sensors)), ensure_ascii=False),
+                int(event_count),
+                now,
+                case_id,
+            ),
+        )
+        if cur.rowcount == 0:
+            return None
+        row = conn.execute("SELECT * FROM soc_cases WHERE id = ?", (case_id,)).fetchone()
+    return _decode_case_row(dict(row)) if row else None
+
+
+def update_soc_case_status(
+    case_id: int,
+    *,
+    status: str | None = None,
+    assignee: str | None = None,
+    notes: str | None = None,
+) -> dict[str, Any] | None:
+    now = int(time.time())
+    with get_conn() as conn:
+        cur_row = conn.execute("SELECT * FROM soc_cases WHERE id = ?", (case_id,)).fetchone()
+        if not cur_row:
+            return None
+        cur_d = dict(cur_row)
+        sets: list[str] = ["updated_at = ?"]
+        params: list[Any] = [now]
+
+        if status is not None:
+            st = status.strip().lower()
+            if st not in VALID_CASE_STATUSES:
+                raise ValueError(f"Status de caso inválido: {status}")
+            sets.append("status = ?")
+            params.append(st)
+            if st == "triaging" and not cur_d.get("triaged_at"):
+                sets.append("triaged_at = ?")
+                params.append(now)
+            elif st == "contained":
+                if not cur_d.get("triaged_at"):
+                    sets.append("triaged_at = ?")
+                    params.append(now)
+                if not cur_d.get("contained_at"):
+                    sets.append("contained_at = ?")
+                    params.append(now)
+            elif st in ("resolved", "false_positive"):
+                if not cur_d.get("triaged_at"):
+                    sets.append("triaged_at = ?")
+                    params.append(now)
+                if not cur_d.get("resolved_at"):
+                    sets.append("resolved_at = ?")
+                    params.append(now)
+
+        if assignee is not None:
+            sets.append("assignee = ?")
+            params.append(assignee.strip()[:64])
+        if notes is not None:
+            sets.append("notes = ?")
+            params.append(notes.strip()[:2000])
+
+        params.append(case_id)
+        conn.execute(f"UPDATE soc_cases SET {', '.join(sets)} WHERE id = ?", params)
+        row = conn.execute("SELECT * FROM soc_cases WHERE id = ?", (case_id,)).fetchone()
+    return _decode_case_row(dict(row)) if row else None
+
+
+def get_soc_case(case_id: int) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM soc_cases WHERE id = ?", (case_id,)).fetchone()
+        if not row:
+            return None
+        case = _decode_case_row(dict(row))
+        ev_rows = conn.execute(
+            "SELECT * FROM soc_case_events WHERE case_id = ? ORDER BY ts DESC LIMIT 80",
+            (case_id,),
+        ).fetchall()
+    events = []
+    for er in ev_rows:
+        ed = dict(er)
+        try:
+            ed["details"] = json.loads(ed.get("details") or "{}")
+        except Exception:
+            ed["details"] = {}
+        events.append(ed)
+    case["events"] = events
+    return case
+
+
+def list_soc_cases(status: str | None = None, limit: int = 80) -> list[dict[str, Any]]:
+    limit = max(1, min(300, int(limit or 80)))
+    with get_conn() as conn:
+        if status and status.strip().lower() == "open":
+            rows = conn.execute(
+                "SELECT * FROM soc_cases WHERE status IN ('new', 'triaging', 'contained') ORDER BY risk_score DESC, updated_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        elif status and status.strip().lower() in VALID_CASE_STATUSES:
+            rows = conn.execute(
+                "SELECT * FROM soc_cases WHERE status = ? ORDER BY updated_at DESC LIMIT ?",
+                (status.strip().lower(), limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM soc_cases ORDER BY updated_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+    return [_decode_case_row(dict(r)) for r in rows]
+
+
+def add_siem_event(
+    *,
+    source_type: str,
+    source_host: str = "",
+    source_ip: str = "",
+    facility: str = "",
+    severity: str = "info",
+    event_code: str = "",
+    mitre_id: str = "",
+    message: str = "",
+    raw: str = "",
+    ts: int | None = None,
+) -> dict[str, Any]:
+    now = int(ts or time.time())
+    cutoff = now - 7 * 86400
+    with get_conn() as conn:
+        cur = conn.execute(
+            """INSERT INTO siem_events
+               (ts, source_type, source_host, source_ip, facility, severity, event_code, mitre_id, message, raw)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                now,
+                (source_type or "syslog")[:32],
+                (source_host or "")[:96],
+                (source_ip or "")[:64],
+                (facility or "")[:40],
+                (severity or "info")[:24],
+                (event_code or "")[:40],
+                (mitre_id or "")[:32],
+                (message or "")[:600],
+                (raw or "")[:900],
+            ),
+        )
+        ev_id = int(cur.lastrowid)
+        # Keep SD card footprint bounded (7 days / 5000 rows max), throttled every 50 inserts
+        if ev_id % 50 == 0:
+            conn.execute("DELETE FROM siem_events WHERE ts < ?", (cutoff,))
+            conn.execute(
+                "DELETE FROM siem_events WHERE id NOT IN (SELECT id FROM siem_events ORDER BY id DESC LIMIT 5000)"
+            )
+    return {
+        "id": ev_id,
+        "ts": now,
+        "source_type": source_type,
+        "source_host": source_host,
+        "source_ip": source_ip,
+        "facility": facility,
+        "severity": severity,
+        "event_code": event_code,
+        "mitre_id": mitre_id,
+        "message": message[:600],
+    }
+
+
+def list_siem_events(
+    *,
+    limit: int = 100,
+    source_type: str | None = None,
+    severity: str | None = None,
+    since_ts: int | None = None,
+) -> list[dict[str, Any]]:
+    limit = max(1, min(1000, int(limit or 100)))
+    clauses: list[str] = []
+    params: list[Any] = []
+    if source_type:
+        clauses.append("source_type = ?")
+        params.append(source_type.strip().lower())
+    if severity:
+        clauses.append("severity = ?")
+        params.append(severity.strip().lower())
+    if since_ts:
+        clauses.append("ts >= ?")
+        params.append(int(since_ts))
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.append(limit)
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"SELECT * FROM siem_events {where} ORDER BY ts DESC, id DESC LIMIT ?",
+            params,
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def count_siem_events_since(since_ts: int) -> int:
+    with get_conn() as conn:
+        row = conn.execute("SELECT COUNT(*) AS c FROM siem_events WHERE ts >= ?", (int(since_ts),)).fetchone()
+        return int(row["c"]) if row else 0
+
+
+def clear_outage_errors() -> dict[str, int]:
+    """Delete historical outage/power/reboot/WAN/service-down error records cleanly."""
+    with get_conn() as conn:
+        a_del = conn.execute(
+            """DELETE FROM alerts
+               WHERE lower(title) LIKE '%queda%'
+                  OR lower(title) LIKE '%energ%'
+                  OR lower(title) LIKE '%subtens%'
+                  OR lower(title) LIKE '%reboot%'
+                  OR lower(title) LIKE '%reinici%'
+                  OR lower(title) LIKE '%offline%'
+                  OR lower(title) LIKE '%indispon%'
+                  OR lower(title) LIKE '%falha de dns%'"""
+        ).rowcount or 0
+        t_del = conn.execute(
+            """DELETE FROM timeline_events
+               WHERE kind IN ('system_reboot', 'service_down', 'wan_down', 'power_outage', 'undervoltage', 'critical_offline')
+                  OR lower(title) LIKE '%queda%'
+                  OR lower(title) LIKE '%subtens%'
+                  OR lower(title) LIKE '%energ%'
+                  OR lower(title) LIKE '%offline%'"""
+        ).rowcount or 0
+        w_del = conn.execute(
+            "DELETE FROM wan_metrics WHERE wan_ok = 0 OR gw_ok = 0 OR dns_ok = 0"
+        ).rowcount or 0
+        h_del = conn.execute(
+            "DELETE FROM pi_health_samples WHERE undervoltage_now = 1 OR throttled_now = 1"
+        ).rowcount or 0
+        # Remove false critical-watch flags from unknown locally-administered random MACs
+        u_fix = conn.execute(
+            """UPDATE lan_devices SET watch_critical = 0
+               WHERE watch_critical = 1
+                 AND trusted != 1
+                 AND (notes = '' OR lower(vendor) LIKE '%locally administered%' OR lower(vendor) LIKE '%unknown%')"""
+        ).rowcount or 0
+    return {
+        "alerts_deleted": int(a_del),
+        "timeline_deleted": int(t_del),
+        "wan_outages_deleted": int(w_del),
+        "power_samples_deleted": int(h_del),
+        "false_critical_watch_cleared": int(u_fix),
+    }
